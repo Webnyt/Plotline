@@ -70,7 +70,7 @@ How it runs on Vercel: the React app is served as static files, and every `/api/
    - **Vercel CLI, from this folder on your computer:** `npx vercel link` (choose the existing `plotline` project), then `npx vercel --prod`.
 2. **Connect the database.** In Vercel, open *plotline → Storage → Connect Database → Supabase* and create a new database (or connect an existing one). This adds `POSTGRES_URL` and `POSTGRES_URL_NON_POOLING` to the project automatically.
 3. **Redeploy** (*Deployments → ⋯ → Redeploy*). The build log should show `migrations applied successfully!`.
-4. **Allow Google sign-in on your Vercel domain.** In the [Firebase console](https://console.firebase.google.com/) for project `thematic-path-w01dl`: *Authentication → Settings → Authorized domains → Add domain* → `plotline-<…>.vercel.app` (and any custom domain). Without this, "Sign in with Google" fails with `auth/unauthorized-domain`.
+4. **Allow Google sign-in on your Vercel domain.** In the [Firebase console](https://console.firebase.google.com/) for project `plotline-8b161`: *Authentication → Settings → Authorized domains → Add domain* → `plotline-six-delta.vercel.app` (and any custom domain). Without this, "Sign in with Google" fails with `auth/unauthorized-domain`.
 
 No other environment variables are needed: the server only needs the Firebase project ID (from `firebase-applet-config.json`) to verify Google sign-in tokens. Never set `DEV_AUTH_BYPASS` on Vercel (it is ignored there anyway).
 
