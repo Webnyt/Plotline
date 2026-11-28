@@ -3,6 +3,7 @@ import { MediaItem, RecommendationCard } from '../core/schema';
 import { PlotlineGraph } from '../core/graph';
 import { getGraphRecommendations, isMovie } from '../core/recommender';
 import { UpNextRow } from './UpNextRow';
+import { BigRecommendationRow } from './BigRecommendationRow';
 
 interface HomeDiscoveryProps {
   graph: PlotlineGraph;
@@ -80,9 +81,9 @@ export const HomeDiscovery: React.FC<HomeDiscoveryProps> = ({
   return (
     <div className="space-y-5 mb-6">
       {hasTaste && recommended.length > 0 ? (
-        <UpNextRow
+        <BigRecommendationRow
           title="Recommended For You"
-          subtitle="Found by following the actors, directors, genres and similar movies from what you watched and liked"
+          subtitle="Picked from the actors, directors and kinds of movies you watch and like"
           cards={recommended}
           onWatch={onWatch}
           onSkip={onSkip}
@@ -91,9 +92,9 @@ export const HomeDiscovery: React.FC<HomeDiscoveryProps> = ({
       ) : (
         <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <p className="text-sm font-bold text-slate-900">New here? Start with a few movies</p>
+            <p className="text-sm font-bold text-slate-900">New here? Answer 3 quick questions</p>
             <p className="text-xs text-slate-500">
-              Watch or skip a handful and we'll recommend what to watch next.
+              Tell us what you like and we'll pick your first movies.
             </p>
           </div>
           <button
@@ -101,7 +102,7 @@ export const HomeDiscovery: React.FC<HomeDiscoveryProps> = ({
             onClick={onOpenStarterPicks}
             className="min-h-[40px] px-4 rounded-xl bg-[#FF5A5F] text-white text-xs font-bold self-start sm:self-auto"
           >
-            Show starter picks
+            Get my picks
           </button>
         </div>
       )}

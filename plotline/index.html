@@ -3,15 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Plotline — Cross-Media Graph Discovery</title>
+    <title>Plotline — Movies picked for you</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="theme-color" content="#140A24" />
     <meta
       name="description"
-      content="Discover TV & Movies, Books, and Podcasts through an interactive bipartite graph engine, Taste DNA analytics, and BFS Six Degrees pathfinding."
+      content="Find your next movie. Plotline learns from what you watch and recommends what to watch next."
     />
-    <meta property="og:title" content="Plotline — Cross-Media Graph Discovery" />
+    <meta property="og:title" content="Plotline — Movies picked for you" />
     <meta
       property="og:description"
-      content="Discover TV & Movies, Books, and Podcasts through an interactive bipartite graph engine, Taste DNA analytics, and BFS Six Degrees pathfinding."
+      content="Find your next movie. Plotline learns from what you watch and recommends what to watch next."
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -23,7 +25,14 @@
     />
   </head>
   <body class="bg-[#F8FAFC] text-[#0F172A] antialiased selection:bg-[#FF5A5F]/15 selection:text-[#FF5A5F]">
-    <div id="root"></div>
+    <div id="root">
+      <!-- Static splash shown until the app loads (replaced by React) -->
+      <div style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#140A24;font-family:'Plus Jakarta Sans',system-ui,sans-serif">
+        <img src="/favicon.svg" width="88" height="88" alt="" />
+        <p style="margin:20px 0 0;font-size:30px;font-weight:800;letter-spacing:-0.02em;color:#fff">Plot<span style="color:#FF7A6B">line</span></p>
+        <p style="margin:4px 0 0;font-size:14px;color:rgba(255,255,255,.6)">Movies picked for you</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

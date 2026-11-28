@@ -10,7 +10,6 @@ import {
   MessageCircleQuestion,
   Bookmark,
   Sparkles,
-  Network,
   RotateCcw,
   LogIn,
   LogOut,
@@ -29,7 +28,7 @@ import {
   RecommendationCard,
 } from './core/schema';
 import { PlotlineGraph } from './core/graph';
-import { getMuseSuggestionForAsk, getStarterPicks, getWatchNext } from './core/recommender';
+import { getMuseSuggestionForAsk, getStarterPicks, getWatchNext, isMovie } from './core/recommender';
 import { computeTasteDNA } from './core/analytics';
 import { CATALOG_ITEMS } from './data/catalog';
 import { DEMO_USERS, INITIAL_USER_EDGES, INITIAL_CUSTOM_LISTS } from './data/users';
@@ -51,6 +50,9 @@ import { MyStuffView } from './components/MyStuffView';
 import { TasteView } from './components/TasteView';
 import { StarterPicksModal } from './components/StarterPicksModal';
 import { HomeDiscovery } from './components/HomeDiscovery';
+import { Logo } from './components/Logo';
+import { SplashScreen } from './components/SplashScreen';
+import { TasteQuizModal, TasteAnswers } from './components/TasteQuizModal';
 import { ItemDetailModal } from './components/ItemDetailModal';
 import { WatchModal } from './components/WatchModal';
 
@@ -152,6 +154,30 @@ export default function App() {
   const [onboardedAt, setOnboardedAt] = useState<string | null | undefined>(undefined);
   const [starterPicks, setStarterPicks] = useState<RecommendationCard[] | null>(null);
   const autoStarterShownRef = React.useRef(false);
+  const [quizOpen, setQuizOpen] = useState(false);
+  const [starterFromAnswers, setStarterFromAnswers] = useState(false);
+
+  // Splash: at least ~1.2s, and until sign-in state is known.
+  const [splash, setSplash] = useState<'show' | 'leaving' | 'gone'>('show');
+  const [splashMinDone, setSplashMinDone] = useState(false);
+  const [splashMaxDone, setSplashMaxDone] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setSplashMinDone(true), 1200);
+    const cap = setTimeout(() => setSplashMaxDone(true), 4000); // never block longer
+    return () => {
+      clearTimeout(t);
+      clearTimeout(cap);
+    };
+  }, []);
+  useEffect(() => {
+    if (splash !== 'show' || !splashMinDone || (authLoading && !splashMaxDone)) return;
+    setSplash('leaving');
+  }, [splash, splashMinDone, splashMaxDone, authLoading]);
+  useEffect(() => {
+    if (splash !== 'leaving') return;
+    const t = setTimeout(() => setSplash('gone'), 320);
+    return () => clearTimeout(t);
+  }, [splash]);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -646,9 +672,60 @@ export default function App() {
   };
 
   // Starter picks (new users) and "Up next" (based on what you finished)
+  // No taste yet: ask the 3 questions first. Otherwise show more picks.
   const openStarterPicks = useCallback(() => {
-    setStarterPicks(getStarterPicks(graphRef.current, activeUserId, 8));
+    if (graphRef.current.getTasteSignals(activeUserId).length === 0) {
+      setQuizOpen(true);
+    } else {
+      setStarterFromAnswers(false);
+      setStarterPicks(getStarterPicks(graphRef.current, activeUserId, 8));
+    }
   }, [activeUserId]);
+
+  const quizOptions = useMemo(() => {
+    const movies = CATALOG_ITEMS.filter(isMovie);
+    const count = (key: 'genres' | 'moods') => {
+      const m = new Map<string, number>();
+      for (const it of movies) for (const v of it[key]) m.set(v, (m.get(v) ?? 0) + 1);
+      return Array.from(m.entries())
+        .filter(([, n]) => n >= 2)
+        .sort((a, b) => b[1] - a[1])
+        .map(([v]) => v);
+    };
+    const known = [
+      'mov_matrix', 'mov_dark_knight', 'mov_inception', 'vb_avengers_endgame',
+      'mov_john_wick', 'mov_interstellar', 'mov_parasite', 'mov_barbie',
+      'mov_la_la_land', 'mov_dune', 'vb_hunger_games', 'mov_knivesout',
+    ];
+    const byId = new Map(movies.map((m) => [m.itemId, m]));
+    return {
+      genres: count('genres'),
+      moods: count('moods').slice(0, 12),
+      movies: known.map((id) => byId.get(id)).filter((m): m is MediaItem => Boolean(m)),
+    };
+  }, []);
+
+  const handleQuizFinish = useCallback(
+    (answers: TasteAnswers) => {
+      setQuizOpen(false);
+      // Movies they said they loved become LIKED edges (saved to the account).
+      let next = graphRef.current;
+      if (answers.lovedItemIds.length > 0) {
+        next = graphRef.current.clone();
+        for (const id of answers.lovedItemIds) {
+          if (!next.getUserEdge(activeUserId, id)?.isLiked) next.toggleLike(activeUserId, id);
+        }
+        graphRef.current = next;
+        setGraph(next);
+        for (const id of answers.lovedItemIds) void persistAuthenticatedEdge(next, id);
+      }
+      setStarterFromAnswers(true);
+      setStarterPicks(
+        getStarterPicks(next, activeUserId, 8, { genres: answers.genres, moods: answers.moods })
+      );
+    },
+    [activeUserId, persistAuthenticatedEdge]
+  );
 
   const finishStarterPicks = useCallback(async () => {
     setStarterPicks(null);
@@ -673,7 +750,7 @@ export default function App() {
     if (autoStarterShownRef.current) return;
     if (graph.hasAnyActivity(user.uid)) return;
     autoStarterShownRef.current = true;
-    openStarterPicks();
+    setQuizOpen(true);
   }, [user, activeUserId, onboardedAt, graph, openStarterPicks]);
 
   const watchNext = useMemo(() => getWatchNext(graph, activeUserId, 4), [graph, activeUserId]);
@@ -1053,12 +1130,7 @@ export default function App() {
             onClick={() => setActiveTab('for-you')}
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FF5A5F] rounded-lg"
           >
-            <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#FF5A5F] to-[#F97316] text-white flex items-center justify-center shadow-xs">
-              <Network className="w-4 h-4" />
-            </span>
-            <span className="text-xl font-extrabold tracking-tight text-slate-900">
-              Plotline
-            </span>
+            <Logo size={34} textClassName="text-xl" />
           </button>
 
           {/* Zone 2: 5 concise single-line nav links */}
@@ -1129,12 +1201,7 @@ export default function App() {
           onClick={() => setActiveTab('for-you')}
           className="flex items-center gap-2 whitespace-nowrap shrink-0"
         >
-          <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#FF5A5F] to-[#F97316] text-white flex items-center justify-center">
-            <Network className="w-3.5 h-3.5" />
-          </span>
-          <span className="text-base font-extrabold tracking-tight text-slate-900">
-            Plotline
-          </span>
+          <Logo size={28} textClassName="text-base" />
         </button>
 
         {user ? (
@@ -1439,11 +1506,29 @@ export default function App() {
         />
       )}
 
+      {/* New-user taste questions, then starter picks */}
+      {quizOpen && (
+        <TasteQuizModal
+          userName={activeUser.name}
+          genreOptions={quizOptions.genres}
+          moodOptions={quizOptions.moods}
+          movieOptions={quizOptions.movies}
+          onFinish={handleQuizFinish}
+          onClose={() => {
+            setQuizOpen(false);
+            void finishStarterPicks();
+          }}
+        />
+      )}
+
+      {splash !== 'gone' && <SplashScreen leaving={splash === 'leaving'} />}
+
       {/* New-user starter picks */}
       {starterPicks && (
         <StarterPicksModal
           userName={activeUser.name}
           picks={starterPicks}
+          fromAnswers={starterFromAnswers}
           onWatch={(item) => {
             void finishStarterPicks();
             handleWatchItem(item);

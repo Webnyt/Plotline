@@ -330,41 +330,91 @@ export function isMovie(item: MediaItem): boolean {
   );
 }
 
+export interface StarterPreferences {
+  genres?: string[];
+  moods?: string[];
+}
+
 /**
- * Starter picks for a brand-new user: well-loved movies across different
- * genres, so whatever they start or skip teaches us something.
+ * Starter picks for a new user. Without answers: well-loved movies across
+ * different genres. With quiz answers: movies matching the chosen genres and
+ * moods, plus graph picks from any movies they said they loved.
  */
 export function getStarterPicks(
   graph: PlotlineGraph,
   userId: string,
-  count = 8
+  count = 8,
+  prefs: StarterPreferences = {}
 ): RecommendationCard[] {
   const touched = graph.userEdges.get(userId) ?? new Map();
-  const pool = Array.from(graph.itemNodes.values())
-    .filter((item) => isMovie(item) && !touched.has(item.itemId))
-    .sort((a, b) => b.rating - a.rating || (b.curatorCount ?? 0) - (a.curatorCount ?? 0));
+  const wantGenres = new Set(prefs.genres ?? []);
+  const wantMoods = new Set(prefs.moods ?? []);
+  const hasPrefs = wantGenres.size > 0 || wantMoods.size > 0;
 
-  const picks: MediaItem[] = [];
+  // Graph picks from movies they loved in the quiz (liked edges).
+  const fromLoved = getGraphRecommendations(graph, userId, { topK: count, moviesOnly: true }).filter(
+    (c) => !touched.has(c.item.itemId) || !touched.get(c.item.itemId)?.skipped
+  );
+
+  const scored = Array.from(graph.itemNodes.values())
+    .filter((item) => isMovie(item) && !touched.has(item.itemId))
+    .map((item) => {
+      const g = item.genres.filter((x) => wantGenres.has(x));
+      const m = item.moods.filter((x) => wantMoods.has(x));
+      return { item, g, m, score: item.rating + 1.2 * g.length + 0.6 * m.length };
+    })
+    .filter((x) => !hasPrefs || x.g.length > 0 || x.m.length > 0)
+    .sort(
+      (a, b) =>
+        b.score - a.score || (b.item.curatorCount ?? 0) - (a.item.curatorCount ?? 0)
+    );
+
+  const picks: RecommendationCard[] = [];
+  const used = new Set<string>();
+  const push = (card: RecommendationCard) => {
+    if (picks.length >= count || used.has(card.item.itemId)) return;
+    used.add(card.item.itemId);
+    picks.push(card);
+  };
+
+  // Up to half from loved movies (they're the strongest signal).
+  for (const c of fromLoved.slice(0, Math.ceil(count / 2))) push(c);
+
+  // Then preference matches, keeping genres varied.
   const genreUse = new Map<string, number>();
-  // Pass 1: at most one per main genre; pass 2: fill up with the best of the rest.
-  for (const limit of [1, Infinity]) {
-    for (const item of pool) {
-      if (picks.length >= count) break;
-      if (picks.includes(item)) continue;
-      const main = item.genres[0] ?? 'Other';
-      if ((genreUse.get(main) ?? 0) >= limit) continue;
-      picks.push(item);
+  for (const limit of [1, 2, Infinity]) {
+    for (const { item, g, m } of scored) {
+      const main = g[0] ?? item.genres[0] ?? 'Other';
+      if ((genreUse.get(main) ?? 0) >= limit || used.has(item.itemId)) continue;
       genreUse.set(main, (genreUse.get(main) ?? 0) + 1);
+      push({
+        item,
+        matchScore: Math.round((item.rating / 5) * 100),
+        reasonText: g.length
+          ? `Because you like ${g.slice(0, 2).join(' & ')}`
+          : m.length
+            ? `For a ${m[0].toLowerCase()} mood`
+            : `Popular ${item.genres[0] ?? 'pick'}`,
+        sharedTags: [...g, ...m].slice(0, 3),
+        seedSources: [],
+      });
     }
   }
-
-  return picks.map((item) => ({
-    item,
-    matchScore: Math.round((item.rating / 5) * 100),
-    reasonText: `Popular ${item.genres[0] ?? 'pick'}${item.moods[0] ? ` · ${item.moods[0]}` : ''}`,
-    sharedTags: [...item.genres.slice(0, 2), ...item.moods.slice(0, 1)],
-    seedSources: [],
-  }));
+  // Not enough matches: fill with top-rated movies.
+  if (picks.length < count) {
+    for (const item of Array.from(graph.itemNodes.values())
+      .filter((i) => isMovie(i) && !touched.has(i.itemId))
+      .sort((a, b) => b.rating - a.rating)) {
+      push({
+        item,
+        matchScore: Math.round((item.rating / 5) * 100),
+        reasonText: `Popular ${item.genres[0] ?? 'pick'}`,
+        sharedTags: item.genres.slice(0, 2),
+        seedSources: [],
+      });
+    }
+  }
+  return picks;
 }
 
 // ---------------------------------------------------------------------------

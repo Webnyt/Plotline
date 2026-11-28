@@ -10,6 +10,8 @@ interface StarterPicksModalProps {
   onWatch: (item: MediaItem) => void;
   onSkip: (itemId: string) => void;
   onDone: () => void;
+  /** True when the list was built from the user's quiz answers. */
+  fromAnswers?: boolean;
 }
 
 /**
@@ -22,6 +24,7 @@ export const StarterPicksModal: React.FC<StarterPicksModalProps> = ({
   onWatch,
   onSkip,
   onDone,
+  fromAnswers = false,
 }) => {
   const [skipped, setSkipped] = useState<Set<string>>(new Set());
   useEscapeKey(onDone);
@@ -50,7 +53,7 @@ export const StarterPicksModal: React.FC<StarterPicksModalProps> = ({
               <Sparkles className="w-3.5 h-3.5" /> Welcome, {firstName}
             </p>
             <h2 id="starter-picks-title" className="text-xl sm:text-2xl font-extrabold text-slate-900">
-              Pick a movie to start with
+              {fromAnswers ? 'Your first movies, picked from your answers' : 'Pick a movie to start with'}
             </h2>
             <p className="text-sm text-slate-500 mt-0.5">
               Start watching one, or skip the ones that aren't for you. We learn from both.
@@ -92,9 +95,6 @@ export const StarterPicksModal: React.FC<StarterPicksModalProps> = ({
               >
                 <div className="relative">
                   <MediaPoster item={item} size="lg" className="!rounded-none" />
-                  <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-black/70 text-white text-[10px] font-bold tabular-nums">
-                    ★ {item.rating.toFixed(1)}
-                  </span>
                 </div>
                 <div className="p-3 flex flex-col gap-2 flex-1">
                   <div className="min-h-[2.5rem]">
@@ -102,7 +102,7 @@ export const StarterPicksModal: React.FC<StarterPicksModalProps> = ({
                       {item.title}
                     </p>
                     <p className="text-[11px] text-slate-500 tabular-nums">
-                      {item.year} · {reasonText}
+                      {item.year} · ★ {item.rating.toFixed(1)} · {reasonText}
                     </p>
                   </div>
                   <div className="mt-auto grid grid-cols-2 gap-1.5">
