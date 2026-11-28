@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { MediaItem, ItemStatus } from '../core/schema';
 import { PlotlineGraph } from '../core/graph';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface WatchModalProps {
   item: MediaItem;
@@ -69,6 +70,8 @@ export const WatchModal: React.FC<WatchModalProps> = ({
   watchProgressRef.current = watchProgress;
   const onRecordWatchProgressRef = useRef(onRecordWatchProgress);
   onRecordWatchProgressRef.current = onRecordWatchProgress;
+
+  useEscapeKey(onClose);
 
   // Record initial watch session when theater opens or item changes
   useEffect(() => {

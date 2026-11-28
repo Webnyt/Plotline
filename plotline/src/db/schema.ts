@@ -80,6 +80,23 @@ export const askSuggestions = pgTable('ask_suggestions', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const suggestionVotes = pgTable(
+  'suggestion_votes',
+  {
+    id: serial('id').primaryKey(),
+    suggestionId: integer('suggestion_id')
+      .references(() => askSuggestions.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('suggestion_votes_suggestion_user_idx').on(table.suggestionId, table.userId),
+  ]
+);
+
 export const askComments = pgTable('ask_comments', {
   id: serial('id').primaryKey(),
   askId: integer('ask_id')

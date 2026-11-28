@@ -17,6 +17,7 @@ import { PlotlineGraph } from '../core/graph';
 import { getSimilarItems } from '../core/recommender';
 import { MediaPoster } from './MediaPoster';
 import { FormatLabel, getPlatformBadgeStyle } from './FormatMeta';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface ItemDetailModalProps {
   item: MediaItem;
@@ -55,6 +56,7 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
   onWatchItem,
   onRecordWatchLinkClick,
 }) => {
+  useEscapeKey(onClose);
   const edge: UserEdge | undefined = graph.getUserEdge(userId, item.itemId);
   const similarItems: RecommendationCard[] = getSimilarItems(graph, item.itemId, 'All', 0.05, 4);
 

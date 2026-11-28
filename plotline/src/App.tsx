@@ -235,7 +235,10 @@ export default function App() {
   // Load Community Asks from Cloud SQL backend
   const fetchAsksFromBackend = useCallback(async () => {
     try {
-      const res = await fetch('/api/asks');
+      const token = user ? await getFreshToken() : null;
+      const res = await fetch('/api/asks', {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data.asks) && data.asks.length > 0) {
@@ -244,7 +247,7 @@ export default function App() {
     } catch {
       // Keep local seed if offline
     }
-  }, []);
+  }, [user, getFreshToken]);
 
   useEffect(() => {
     void fetchAsksFromBackend();

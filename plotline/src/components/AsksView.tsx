@@ -19,6 +19,7 @@ import { PlotlineGraph } from '../core/graph';
 import { getMuseSuggestionForAsk } from '../core/recommender';
 import { MediaPoster } from './MediaPoster';
 import { FormatLabel } from './FormatMeta';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface AsksViewProps {
   graph: PlotlineGraph;
@@ -71,6 +72,7 @@ export const AsksView: React.FC<AsksViewProps> = ({
 
   // Create Ask modal state
   const [showCreateModal, setShowCreateModal] = useState(false);
+  useEscapeKey(() => setShowCreateModal(false), showCreateModal);
   const [newQuestion, setNewQuestion] = useState('');
   const [newFocus, setNewFocus] = useState<MediaType | 'All'>('All');
   const [newMoods, setNewMoods] = useState<string[]>(['Mind-Bending']);

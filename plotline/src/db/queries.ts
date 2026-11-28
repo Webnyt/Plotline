@@ -7,6 +7,7 @@ import {
   communityAsks,
   askSuggestions,
   askComments,
+  suggestionVotes,
 } from './schema.ts';
 import { INITIAL_ASKS } from '../data/asks.ts';
 
@@ -222,15 +223,22 @@ export async function ensureSeededCommunityAsks() {
   }
 }
 
-export async function getCommunityAsksWithDetails() {
+export async function getCommunityAsksWithDetails(viewerUserId?: number) {
   try {
     await ensureSeededCommunityAsks();
 
-    const [asksRows, sugRows, comRows] = await Promise.all([
+    const [asksRows, sugRows, comRows, myVotes] = await Promise.all([
       db.select().from(communityAsks).orderBy(desc(communityAsks.createdAt)),
       db.select().from(askSuggestions).orderBy(desc(askSuggestions.upvotes)),
       db.select().from(askComments).orderBy(askComments.createdAt),
+      viewerUserId
+        ? db
+            .select({ suggestionId: suggestionVotes.suggestionId })
+            .from(suggestionVotes)
+            .where(eq(suggestionVotes.userId, viewerUserId))
+        : Promise.resolve([] as { suggestionId: number }[]),
     ]);
+    const votedIds = new Set(myVotes.map((v) => v.suggestionId));
 
     return asksRows.map((ask) => ({
       id: ask.clientAskId,
@@ -254,6 +262,7 @@ export async function getCommunityAsksWithDetails() {
           isMuse: s.isMuse,
           museReason: s.museReason ?? undefined,
           upvotes: s.upvotes,
+          upvotedByMe: votedIds.has(s.id),
           commentText: s.commentText,
         })),
       comments: comRows
@@ -306,6 +315,11 @@ export async function createCommunityAskRecord(params: {
 
     return inserted[0];
   } catch (error) {
+    const code = (error as { cause?: { code?: string }; code?: string })?.cause?.code ??
+      (error as { code?: string })?.code;
+    if (code === '23505') {
+      return null; // duplicate clientAskId
+    }
     console.error('Database query failed in createCommunityAskRecord:', error);
     throw new Error('Failed to create community ask.', { cause: error });
   }
@@ -353,19 +367,62 @@ export async function addSuggestionToAskRecord(
   }
 }
 
-export async function incrementSuggestionUpvote(suggestionId: number, delta: number) {
+/**
+ * Records (upvote=true) or removes (upvote=false) one user's vote on a
+ * suggestion. Each user can hold at most one vote per suggestion, so repeated
+ * calls are idempotent. Returns null if the suggestion does not belong to the
+ * given ask.
+ */
+export async function setSuggestionVote(
+  dbUserId: number,
+  clientAskId: string,
+  suggestionId: number,
+  upvote: boolean
+) {
   try {
-    const updated = await db
-      .update(askSuggestions)
-      .set({
-        upvotes: sql`GREATEST(0, ${askSuggestions.upvotes} + ${delta})`,
-      })
-      .where(eq(askSuggestions.id, suggestionId))
-      .returning();
+    return await db.transaction(async (tx) => {
+      const rows = await tx
+        .select({ id: askSuggestions.id })
+        .from(askSuggestions)
+        .innerJoin(communityAsks, eq(askSuggestions.askId, communityAsks.id))
+        .where(
+          and(eq(askSuggestions.id, suggestionId), eq(communityAsks.clientAskId, clientAskId))
+        )
+        .limit(1);
+      if (!rows[0]) return null;
 
-    return updated[0] ?? null;
+      let changed = false;
+      if (upvote) {
+        const inserted = await tx
+          .insert(suggestionVotes)
+          .values({ suggestionId, userId: dbUserId })
+          .onConflictDoNothing()
+          .returning({ id: suggestionVotes.id });
+        changed = inserted.length > 0;
+      } else {
+        const deleted = await tx
+          .delete(suggestionVotes)
+          .where(
+            and(
+              eq(suggestionVotes.suggestionId, suggestionId),
+              eq(suggestionVotes.userId, dbUserId)
+            )
+          )
+          .returning({ id: suggestionVotes.id });
+        changed = deleted.length > 0;
+      }
+
+      const delta = changed ? (upvote ? 1 : -1) : 0;
+      const updated = await tx
+        .update(askSuggestions)
+        .set({ upvotes: sql`GREATEST(0, ${askSuggestions.upvotes} + ${delta})` })
+        .where(eq(askSuggestions.id, suggestionId))
+        .returning();
+
+      return { ...updated[0], upvotedByMe: upvote };
+    });
   } catch (error) {
-    console.error('Database query failed in incrementSuggestionUpvote:', error);
+    console.error('Database query failed in setSuggestionVote:', error);
     throw new Error('Failed to update suggestion upvote.', { cause: error });
   }
 }

@@ -16,6 +16,7 @@ import { PlotlineGraph } from '../core/graph';
 import { MediaPoster } from './MediaPoster';
 import { FormatLabel } from './FormatMeta';
 import { TasteDnaRadarCard } from './TasteDnaRadarCard';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface MyStuffViewProps {
   graph: PlotlineGraph;
@@ -75,6 +76,7 @@ export const MyStuffView: React.FC<MyStuffViewProps> = ({
     customLists[0]?.id ?? null
   );
   const [showNewListModal, setShowNewListModal] = useState(false);
+  useEscapeKey(() => setShowNewListModal(false), showNewListModal);
   const [newListName, setNewListName] = useState('');
   const [newListDesc, setNewListDesc] = useState('');
   const [addToListItemId, setAddToListItemId] = useState('mov_severance');
