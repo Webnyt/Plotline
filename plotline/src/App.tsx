@@ -10,7 +10,6 @@ import {
   MessageCircleQuestion,
   Bookmark,
   Sparkles,
-  RotateCcw,
   LogIn,
   LogOut,
   LayoutGrid,
@@ -1108,14 +1107,6 @@ export default function App() {
     showToast('Signed out to demo mode');
   };
 
-  const handleResetDemoData = () => {
-    localStorage.removeItem(STORAGE_KEY);
-    setGraph(new PlotlineGraph(CATALOG_ITEMS, INITIAL_USER_EDGES));
-    setActiveUserId(user ? user.uid : DEMO_USERS[0].userId);
-    setAsks(INITIAL_ASKS);
-    setCustomListsByUser(INITIAL_CUSTOM_LISTS);
-    showToast('Reset demo personas to clean state');
-  };
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col">
@@ -1230,20 +1221,19 @@ export default function App() {
       {/* ========================================================= */}
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-7 pb-24 md:pb-12">
         {activeTab === 'for-you' && (
-          <HomeDiscovery
-            graph={graph}
-            userId={activeUserId}
-            serverTrending={serverTrending}
-            onWatch={handleWatchItem}
-            onSkip={(id) => handleSetSkipped(id, true)}
-            onSelect={setSelectedItem}
-            onExploreFeature={handleExploreFeature}
-            onOpenStarterPicks={openStarterPicks}
-          />
-        )}
-
-        {activeTab === 'for-you' && (
           <VideoBoxHomeView
+            afterHero={
+              <HomeDiscovery
+                graph={graph}
+                userId={activeUserId}
+                serverTrending={serverTrending}
+                onWatch={handleWatchItem}
+                onSkip={(id) => handleSetSkipped(id, true)}
+                onSelect={setSelectedItem}
+                onExploreFeature={handleExploreFeature}
+                onOpenStarterPicks={openStarterPicks}
+              />
+            }
             graph={graph}
             userId={activeUserId}
             userName={activeUser.name}
@@ -1427,14 +1417,6 @@ export default function App() {
                 </option>
               ))}
             </select>
-            <button
-              type="button"
-              onClick={handleResetDemoData}
-              className="inline-flex items-center gap-1.5 font-semibold text-slate-600 hover:text-[#FF5A5F] transition-colors"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset Demo State</span>
-            </button>
           </div>
         </div>
       </footer>

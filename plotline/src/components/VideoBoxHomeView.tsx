@@ -32,6 +32,8 @@ interface VideoBoxHomeViewProps {
   onInspectInGraph: (itemId: string) => void;
   onOpenSearch: (query: string) => void;
   onOpenLibraryCategory: (category: VideoBoxCategory | 'ALL') => void;
+  /** Rendered directly under the hero banner (e.g. Recommended For You). */
+  afterHero?: React.ReactNode;
 }
 
 type TopChannel = 'Home' | 'African' | 'Shorts' | 'Western TV' | 'Anime' | 'Movie';
@@ -56,6 +58,7 @@ export const VideoBoxHomeView: React.FC<VideoBoxHomeViewProps> = ({
   onInspectInGraph,
   onOpenSearch,
   onOpenLibraryCategory,
+  afterHero,
 }) => {
   const [homeMode, setHomeMode] = useState<'watch-box' | 'for-you'>('watch-box');
   const [channel, setChannel] = useState<TopChannel>('Home');
@@ -212,76 +215,6 @@ export const VideoBoxHomeView: React.FC<VideoBoxHomeViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Top Channel Bar + Search + Video Box / For You Toggle (Matches Screenshots 1 & 2) */}
-      <section className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          {/* Channels: Home, African, Shorts, Western TV, Anime, Movie */}
-          <nav
-            aria-label="Video Box channels"
-            className="flex items-center gap-5 overflow-x-auto no-scrollbar pb-0.5 lg:pb-0"
-          >
-            {TOP_CHANNELS.map((ch) => {
-              const active = channel === ch;
-              return (
-                <button
-                  key={ch}
-                  type="button"
-                  onClick={() => {
-                    setChannel(ch);
-                    setHeroIdx(0);
-                  }}
-                  className={`py-1.5 text-sm font-bold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'border-[#FF5A5F] text-slate-900'
-                      : 'border-transparent text-slate-500 hover:text-slate-900'
-                  }`}
-                >
-                  {ch}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Search + View Mode Switcher */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <form onSubmit={handleSearch} className="relative flex-1 sm:w-72">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Search movies, K-dramas, anime..."
-                className="w-full h-10 pl-9 pr-16 rounded-xl bg-slate-100 border border-slate-200 text-xs sm:text-sm text-slate-900 placeholder:text-slate-500 focus:outline-none focus:bg-white focus:border-[#FF5A5F]"
-              />
-              <button
-                type="submit"
-                className="absolute right-1.5 top-1.5 h-7 px-2.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
-              >
-                Go
-              </button>
-            </form>
-
-            <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 shrink-0 self-start sm:self-auto">
-              <button
-                type="button"
-                onClick={() => setHomeMode('watch-box')}
-                className="min-h-[34px] px-3 rounded-lg text-xs font-semibold bg-white text-slate-900 shadow-xs whitespace-nowrap"
-              >
-                Video Box
-              </button>
-              <button
-                type="button"
-                onClick={() => setHomeMode('for-you')}
-                className="min-h-[34px] px-3 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 whitespace-nowrap"
-              >
-                <Sparkles className="w-3 h-3 text-[#FF5A5F]" />
-                <span>For You</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
       {/* Featured Hero Cinema Carousel (Screenshot 1 Hero) */}
       {activeHero && (
         <section
@@ -417,6 +350,78 @@ export const VideoBoxHomeView: React.FC<VideoBoxHomeViewProps> = ({
           </div>
         </section>
       )}
+
+      {/* Top Channel Bar + Search + Video Box / For You Toggle (Matches Screenshots 1 & 2) */}
+      <section className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          {/* Channels: Home, African, Shorts, Western TV, Anime, Movie */}
+          <nav
+            aria-label="Video Box channels"
+            className="flex items-center gap-5 overflow-x-auto no-scrollbar pb-0.5 lg:pb-0"
+          >
+            {TOP_CHANNELS.map((ch) => {
+              const active = channel === ch;
+              return (
+                <button
+                  key={ch}
+                  type="button"
+                  onClick={() => {
+                    setChannel(ch);
+                    setHeroIdx(0);
+                  }}
+                  className={`py-1.5 text-sm font-bold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'border-[#FF5A5F] text-slate-900'
+                      : 'border-transparent text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  {ch}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Search + View Mode Switcher */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <form onSubmit={handleSearch} className="relative flex-1 sm:w-72">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Search movies, K-dramas, anime..."
+                className="w-full h-10 pl-9 pr-16 rounded-xl bg-slate-100 border border-slate-200 text-xs sm:text-sm text-slate-900 placeholder:text-slate-500 focus:outline-none focus:bg-white focus:border-[#FF5A5F]"
+              />
+              <button
+                type="submit"
+                className="absolute right-1.5 top-1.5 h-7 px-2.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+              >
+                Go
+              </button>
+            </form>
+
+            <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 shrink-0 self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={() => setHomeMode('watch-box')}
+                className="min-h-[34px] px-3 rounded-lg text-xs font-semibold bg-white text-slate-900 shadow-xs whitespace-nowrap"
+              >
+                Video Box
+              </button>
+              <button
+                type="button"
+                onClick={() => setHomeMode('for-you')}
+                className="min-h-[34px] px-3 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <Sparkles className="w-3 h-3 text-[#FF5A5F]" />
+                <span>For You</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {afterHero}
 
       {/* Quick Category Strip: ALL, Shorts, Upcoming, Updating (Screenshot 1 Middle Strip) */}
       <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
