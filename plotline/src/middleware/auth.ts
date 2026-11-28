@@ -1,10 +1,9 @@
 import type { Request, Response, NextFunction } from 'express';
-import type { DecodedIdToken } from 'firebase-admin/auth';
-import { adminAuth } from '../lib/firebase-admin.ts';
+import { verifyFirebaseIdToken, type FirebaseIdToken } from '../lib/firebase-token.ts';
 import { getOrCreateUser } from '../db/queries.ts';
 
 export interface AuthRequest extends Request {
-  user?: DecodedIdToken;
+  user?: FirebaseIdToken;
   dbUser?: {
     id: number;
     uid: string;
@@ -25,16 +24,16 @@ export const DEV_AUTH_ENABLED =
 
 const DEV_UID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 
-async function decodeToken(token: string): Promise<DecodedIdToken> {
+async function decodeToken(token: string): Promise<FirebaseIdToken> {
   if (DEV_AUTH_ENABLED && token.startsWith('dev:')) {
     const [, uid, ...nameParts] = token.split(':');
     if (!uid || !DEV_UID_REGEX.test(uid)) {
       throw new Error('Invalid dev token');
     }
     const name = nameParts.join(':').slice(0, 60) || uid;
-    return { uid, name, email: `${uid}@dev.plotline.local` } as unknown as DecodedIdToken;
+    return { uid, name, email: `${uid}@dev.plotline.local` } as unknown as FirebaseIdToken;
   }
-  return adminAuth.verifyIdToken(token);
+  return verifyFirebaseIdToken(token);
 }
 
 async function authenticate(req: AuthRequest, token: string) {

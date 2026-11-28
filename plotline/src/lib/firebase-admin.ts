@@ -1,11 +1,3 @@
-import { initializeApp, getApps } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-import firebaseConfig from '../../firebase-applet-config.json' with { type: 'json' };
-
-if (!getApps().length) {
-  initializeApp({
-    projectId: firebaseConfig.projectId,
-  });
-}
-
-export const adminAuth = getAuth();
+// Replaced by firebase-token.ts (Google sign-in tokens are now verified with jose).
+// This file is unused and safe to delete.
+export {};
