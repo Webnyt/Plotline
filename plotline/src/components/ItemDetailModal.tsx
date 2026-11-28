@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { MediaItem, MediaType, ItemStatus, UserEdge, RecommendationCard } from '../core/schema';
 import { PlotlineGraph } from '../core/graph';
-import { getSimilarItems } from '../core/recommender';
+import { getSimilarItems, isMovie } from '../core/recommender';
 import { MediaPoster } from './MediaPoster';
 import { FormatLabel, getPlatformBadgeStyle } from './FormatMeta';
 import { useEscapeKey } from '../hooks/useEscapeKey';
@@ -58,7 +58,34 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
 }) => {
   useEscapeKey(onClose);
   const edge: UserEdge | undefined = graph.getUserEdge(userId, item.itemId);
-  const similarItems: RecommendationCard[] = getSimilarItems(graph, item.itemId, 'All', 0.05, 4);
+  // "Because you watched": walk this title's SIMILAR_TO edges; fall back to
+  // shared-trait matches for titles with few strong neighbours.
+  const movie = isMovie(item);
+  const similarItems: RecommendationCard[] = (() => {
+    const edges = graph.getSimilarTo(item.itemId).slice(0, 6);
+    const base = item.cast ?? [];
+    const fromEdges: RecommendationCard[] = edges
+      .map((e) => {
+        const other = graph.itemNodes.get(e.itemId);
+        if (!other) return null;
+        const sharedActors = (other.cast ?? []).filter((a) => base.includes(a));
+        const why =
+          other.creator === item.creator
+            ? `Same director: ${item.creator}`
+            : sharedActors.length > 0
+              ? `Also stars ${sharedActors.slice(0, 2).join(' & ')}`
+              : `Both ${other.genres.filter((g) => item.genres.includes(g)).slice(0, 2).join(', ') || 'similar in mood'}`;
+        return {
+          item: other,
+          matchScore: Math.round(e.weight * 100),
+          reasonText: why,
+          sharedTags: [why],
+          seedSources: [item.title],
+        } as RecommendationCard;
+      })
+      .filter((c): c is RecommendationCard => c !== null);
+    return fromEdges.length >= 2 ? fromEdges : getSimilarItems(graph, item.itemId, 'All', 0.05, 4);
+  })();
 
   return (
     <div
@@ -261,12 +288,27 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
           <div className="pt-4 border-t border-slate-100 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-900">
-                Connected Graph Nodes (Click any node to traverse)
+                {movie ? 'Cast, director & genres' : 'Tags'}
               </h3>
-              <span className="text-xs font-mono text-slate-400 tabular-nums">
-                {item.genres.length + item.moods.length + 1} edges
-              </span>
+              <span className="text-xs text-slate-400">Tap one to see more</span>
             </div>
+            {movie && (item.cast?.length ?? 0) > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {item.cast!.map((actor) => (
+                  <button
+                    key={actor}
+                    type="button"
+                    onClick={() => {
+                      onExploreFeature(`actor:${actor}`);
+                      onClose();
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 transition-colors"
+                  >
+                    Actor: {actor}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="flex flex-wrap gap-2">
               {item.moods.map((mood) => (
                 <button
@@ -302,7 +344,7 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
                 }}
                 className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#FF5A5F]/10 text-[#FF5A5F] hover:bg-[#FF5A5F]/20 transition-colors"
               >
-                Creator: {item.creator}
+                {movie ? 'Director' : 'Creator'}: {item.creator}
               </button>
             </div>
           </div>
@@ -318,7 +360,7 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
               className="min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition-colors"
             >
               <Sparkles className="w-4 h-4 text-[#FF5A5F]" />
-              <span>Find Similar Across All Media</span>
+              <span>More like this</span>
             </button>
             <button
               type="button"
@@ -329,7 +371,7 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
               className="min-h-[44px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-800 text-sm font-semibold hover:bg-slate-50 transition-colors"
             >
               <GitBranch className="w-4 h-4 text-[#FF5A5F]" />
-              <span>Inspect in Bipartite Graph Lab</span>
+              <span>Why would I like this?</span>
             </button>
           </div>
 
@@ -338,7 +380,7 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
             <div className="pt-4 border-t border-slate-100 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-slate-900">
-                  Top 2-Hop Jaccard Neighbors
+                  Because you watched {item.title}
                 </h3>
                 <button
                   type="button"
@@ -370,9 +412,7 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
                           {rec.matchScore}%
                         </span>
                       </div>
-                      <p className="text-xs text-slate-500 truncate">
-                        {rec.item.mediaType} · {rec.sharedTags.slice(0, 2).join(', ')}
-                      </p>
+                      <p className="text-xs text-slate-500 truncate">{rec.reasonText}</p>
                     </div>
                   </button>
                 ))}

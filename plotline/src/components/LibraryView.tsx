@@ -186,6 +186,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         const hit =
           item.title.toLowerCase().includes(q) ||
           item.creator.toLowerCase().includes(q) ||
+          (item.cast ?? []).some((a) => a.toLowerCase().includes(q)) ||
           item.genres.some((g) => g.toLowerCase().includes(q)) ||
           item.moods.some((m) => m.toLowerCase().includes(q)) ||
           (item.region && item.region.toLowerCase().includes(q)) ||
@@ -231,6 +232,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     graph,
   ]);
 
+  // Search across Actor, Director and Genre nodes, not only titles.
+  const nodeMatches = useMemo(() => {
+    const q = initialQuery.trim().toLowerCase();
+    if (q.length < 2) return [];
+    const kinds: Record<string, string> = { actor: 'Actor', creator: 'Director', genre: 'Genre' };
+    const out: { key: string; label: string; kind: string; count: number }[] = [];
+    for (const [key, items] of graph.featureToItems.entries()) {
+      const prefix = key.slice(0, key.indexOf(':'));
+      const label = key.slice(key.indexOf(':') + 1);
+      if (!kinds[prefix] || !label.toLowerCase().includes(q)) continue;
+      out.push({ key, label, kind: kinds[prefix], count: items.size });
+    }
+    return out.sort((a, b) => b.count - a.count).slice(0, 8);
+  }, [initialQuery, graph]);
+
   const clearAllFilters = () => {
     onSetCategory('ALL');
     setRegionFilter('All regions');
@@ -258,7 +274,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 if (activeFeatureKey) onSetActiveFeature(null);
                 onSetQuery(e.target.value);
               }}
-              placeholder="Search titles, creators, regions, or switch to 'Similar to' graph mode..."
+              placeholder="Search movies, actors, directors or genres"
               className="w-full h-11 pl-10 pr-10 rounded-xl bg-slate-100/80 border border-slate-200 text-sm text-slate-900 placeholder:text-slate-500 focus:outline-none focus:bg-white focus:border-[#FF5A5F]"
             />
             {(pivotItem || activeFeatureKey || initialQuery) && (
@@ -285,6 +301,25 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             Reset Filters
           </button>
         </div>
+
+        {/* Matching actor / director / genre nodes for the search text */}
+        {nodeMatches.length > 0 && !activeFeatureKey && (
+          <div className="flex flex-wrap items-center gap-2" aria-label="Matching people and genres">
+            {nodeMatches.map(({ key, label, kind, count }) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => {
+                  onSetQuery('');
+                  onSetActiveFeature(key);
+                }}
+                className="min-h-[34px] px-3 rounded-full bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold"
+              >
+                {kind}: {label} <span className="opacity-60 tabular-nums">· {count}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Row 0: Primary Category Tabs (ALL | TV Series | Shorts | Movie | Anime | Variety Show | Talk Show | Documentary) */}
         <div className="flex items-center gap-5 overflow-x-auto no-scrollbar border-b border-slate-200 pb-1">

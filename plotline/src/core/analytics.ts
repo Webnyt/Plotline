@@ -264,7 +264,7 @@ export interface SubgraphNode {
   label: string;
   kind: 'CENTER_ITEM' | 'NEIGHBOR_ITEM' | 'FEATURE';
   mediaType?: MediaType;
-  featureKind?: 'genre' | 'mood' | 'creator';
+  featureKind?: 'genre' | 'mood' | 'creator' | 'actor';
   degree: number;
 }
 

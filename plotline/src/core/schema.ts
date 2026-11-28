@@ -72,6 +72,7 @@ export interface MediaItem {
   mediaType: MediaType;
   year: number;
   creator: string; // Director, Author, or Host
+  cast?: string[]; // Main actors (movies)
   genres: string[];
   moods: string[];
   platforms: string[];
@@ -106,6 +107,20 @@ export interface UserEdge {
   watchProgress?: number; // 0 to 100
   watchSeconds?: number;
   lastWatchedAt?: string;
+  skipped?: boolean; // user said "not for me"
+}
+
+/** Progress thresholds used for "finished" and "watched most of it". */
+export const FINISHED_PCT = 85;
+export const WATCHED_MOST_PCT = 50;
+
+export type TasteSignalKind = 'finished' | 'watched-most' | 'liked';
+
+export interface TasteSignal {
+  item: MediaItem;
+  kind: TasteSignalKind;
+  weight: number; // 0..1, how strongly this title says "more like this"
+  at: string; // last time the user watched/updated it (ISO)
 }
 
 export interface UserProfile {
@@ -121,8 +136,17 @@ export interface UserProfile {
   following: string;
 }
 
+/** One hop-by-hop reason a title was recommended, e.g. John Wick -> Keanu Reeves -> The Matrix. */
+export interface GraphPath {
+  from: string; // title the user watched / liked
+  kind: 'similar' | 'actor' | 'director' | 'genre';
+  via?: string; // actor, director or genre node in the middle
+  weight: number; // contribution to the score
+}
+
 export interface RecommendationCard {
   item: MediaItem;
+  paths?: GraphPath[];
   matchScore: number; // 0 to 100
   reasonText: string;
   sharedTags: string[];
@@ -201,7 +225,10 @@ export function getAllFeatures(item: MediaItem): string[] {
   const genresPrefixed = item.genres.map((g) => `genre:${g}`);
   const moodsPrefixed = item.moods.map((m) => `mood:${m}`);
   const creatorPrefixed = [`creator:${item.creator}`];
-  return Array.from(new Set([...genresPrefixed, ...moodsPrefixed, ...creatorPrefixed]));
+  const actorPrefixed = (item.cast ?? []).map((a) => `actor:${a}`);
+  return Array.from(
+    new Set([...genresPrefixed, ...moodsPrefixed, ...creatorPrefixed, ...actorPrefixed])
+  );
 }
 
 export function cleanFeatureLabel(featureKey: string): string {
@@ -209,8 +236,9 @@ export function cleanFeatureLabel(featureKey: string): string {
   return idx >= 0 ? featureKey.slice(idx + 1) : featureKey;
 }
 
-export function getFeatureKind(featureKey: string): 'genre' | 'mood' | 'creator' {
+export function getFeatureKind(featureKey: string): 'genre' | 'mood' | 'creator' | 'actor' {
   if (featureKey.startsWith('mood:')) return 'mood';
+  if (featureKey.startsWith('actor:')) return 'actor';
   if (featureKey.startsWith('creator:')) return 'creator';
   return 'genre';
 }

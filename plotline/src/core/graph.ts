@@ -10,7 +10,20 @@ import {
   ItemStatus,
   getAllFeatures,
   cleanFeatureLabel,
+  FINISHED_PCT,
+  WATCHED_MOST_PCT,
+  TasteSignal,
 } from './schema';
+
+/** Movie -SIMILAR_TO-> Movie with a 0..1 weight. */
+export interface SimilarEdge {
+  itemId: string;
+  weight: number;
+}
+
+// How much each kind of shared node counts toward similarity.
+const FEATURE_WEIGHT: Record<string, number> = { actor: 1.5, creator: 1.5, genre: 1, mood: 0.7 };
+const featureWeight = (f: string) => FEATURE_WEIGHT[f.slice(0, f.indexOf(':'))] ?? 1;
 
 export class PlotlineGraph {
   // Primary node registry: itemId -> MediaItem
@@ -24,6 +37,9 @@ export class PlotlineGraph {
 
   // User Interaction Directed Edges: userId -> Map<itemId, UserEdge>
   public userEdges: Map<string, Map<string, UserEdge>> = new Map();
+
+  // Movie -SIMILAR_TO-> Movie edges (weight 0..1), built lazily per item.
+  private similarCache: Map<string, SimilarEdge[]> = new Map();
 
   constructor(items?: MediaItem[], edges?: UserEdge[]) {
     if (items) {
@@ -43,6 +59,7 @@ export class PlotlineGraph {
           watchProgress: edge.watchProgress,
           watchSeconds: edge.watchSeconds,
           lastWatchedAt: edge.lastWatchedAt,
+          skipped: edge.skipped,
         });
       }
     }
@@ -91,6 +108,7 @@ export class PlotlineGraph {
     if (updates.watchProgress !== undefined) edge.watchProgress = updates.watchProgress;
     if (updates.watchSeconds !== undefined) edge.watchSeconds = updates.watchSeconds;
     if (updates.lastWatchedAt !== undefined) edge.lastWatchedAt = updates.lastWatchedAt;
+    if (updates.skipped !== undefined) edge.skipped = updates.skipped;
     edge.updatedAt = updates.updatedAt ?? new Date().toISOString();
     return edge;
   }
@@ -141,7 +159,126 @@ export class PlotlineGraph {
       watchSeconds: nextSeconds,
       lastWatchedAt: now,
       updatedAt: now,
+      skipped: false,
     });
+  }
+
+  /** Marks a title as "not for me" (or undoes it). */
+  public setSkipped(userId: string, itemId: string, skipped: boolean): UserEdge {
+    return this.setUserEdge(userId, itemId, { skipped });
+  }
+
+  /**
+   * What the user has shown they enjoy, strongest first:
+   * finished (>= 85% or marked watched), watched most of it (>= 50%), or liked / rated 4+.
+   * Titles rated 1-2 stars are never used, even if finished.
+   */
+  public getTasteSignals(userId: string): TasteSignal[] {
+    const userMap = this.userEdges.get(userId);
+    if (!userMap) return [];
+    const out: TasteSignal[] = [];
+    for (const [itemId, edge] of userMap.entries()) {
+      const item = this.itemNodes.get(itemId);
+      if (!item) continue;
+      const disliked = edge.rating !== null && edge.rating <= 2 && !edge.isLiked;
+      if (disliked || edge.skipped) continue;
+      const progress = edge.watchProgress ?? 0;
+      const liked = edge.isLiked || (edge.rating !== null && edge.rating >= 4);
+      const at = edge.lastWatchedAt ?? edge.updatedAt ?? '';
+      if (edge.status === ItemStatus.COMPLETED || progress >= FINISHED_PCT) {
+        out.push({ item, kind: 'finished', weight: 1, at });
+      } else if (progress >= WATCHED_MOST_PCT) {
+        out.push({ item, kind: 'watched-most', weight: liked ? 1 : 0.7, at });
+      } else if (liked) {
+        out.push({ item, kind: 'liked', weight: edge.rating === 5 ? 1 : 0.85, at });
+      }
+    }
+    const rank = { finished: 0, 'watched-most': 1, liked: 2 } as const;
+    out.sort((a, b) => b.weight - a.weight || rank[a.kind] - rank[b.kind] || b.at.localeCompare(a.at));
+    return out;
+  }
+
+  /** Titles the user said "not for me" to. */
+  public getUserSkippedItemIds(userId: string): Set<string> {
+    const userMap = this.userEdges.get(userId);
+    const ids = new Set<string>();
+    if (!userMap) return ids;
+    for (const [itemId, edge] of userMap.entries()) if (edge.skipped) ids.add(itemId);
+    return ids;
+  }
+
+  /** True once the user has watched, liked, rated, saved or skipped anything. */
+  public hasAnyActivity(userId: string): boolean {
+    const userMap = this.userEdges.get(userId);
+    if (!userMap) return false;
+    for (const edge of userMap.values()) {
+      if (
+        edge.skipped ||
+        edge.isLiked ||
+        edge.rating !== null ||
+        edge.status !== ItemStatus.NONE ||
+        (edge.watchProgress ?? 0) > 0
+      )
+        return true;
+    }
+    return false;
+  }
+
+  /**
+   * SIMILAR_TO edges out of an item: weighted overlap of shared actors,
+   * director, genres and moods (actors/director count most). Same media type
+   * only, weight >= 0.2, strongest 8.
+   */
+  public getSimilarTo(itemId: string): SimilarEdge[] {
+    const cached = this.similarCache.get(itemId);
+    if (cached) return cached;
+    const item = this.itemNodes.get(itemId);
+    const feats = this.itemToFeatures.get(itemId);
+    if (!item || !feats) return [];
+    const candidates = new Set<string>();
+    for (const f of feats) for (const id of this.featureToItems.get(f) ?? []) candidates.add(id);
+    candidates.delete(itemId);
+    const out: SimilarEdge[] = [];
+    for (const id of candidates) {
+      const other = this.itemNodes.get(id);
+      const of = this.itemToFeatures.get(id);
+      if (!other || !of || other.mediaType !== item.mediaType) continue;
+      let shared = 0;
+      let union = 0;
+      for (const f of feats) {
+        union += featureWeight(f);
+        if (of.has(f)) shared += featureWeight(f);
+      }
+      for (const f of of) if (!feats.has(f)) union += featureWeight(f);
+      const weight = union > 0 ? shared / union : 0;
+      if (weight >= 0.2) out.push({ itemId: id, weight: Math.round(weight * 100) / 100 });
+    }
+    out.sort((a, b) => b.weight - a.weight);
+    const top = out.slice(0, 8);
+    this.similarCache.set(itemId, top);
+    return top;
+  }
+
+  /** Items connected to a node such as "actor:Keanu Reeves" or "genre:Action". */
+  public getNodeItems(featureKey: string): MediaItem[] {
+    return this.getItemsByFeature(featureKey);
+  }
+
+  /**
+   * Trending: number of distinct users with a WATCHED edge in the last `days`.
+   */
+  public getWatchCountsSince(days = 7, now = Date.now()): Map<string, number> {
+    const since = now - days * 86400000;
+    const counts = new Map<string, number>();
+    for (const map of this.userEdges.values()) {
+      for (const [itemId, edge] of map.entries()) {
+        const t = edge.lastWatchedAt ? Date.parse(edge.lastWatchedAt) : NaN;
+        if ((edge.watchProgress ?? 0) > 0 && t >= since) {
+          counts.set(itemId, (counts.get(itemId) ?? 0) + 1);
+        }
+      }
+    }
+    return counts;
   }
 
   public getUserEdge(userId: string, itemId: string): UserEdge | undefined {
@@ -370,6 +507,7 @@ export class PlotlineGraph {
     next.itemNodes = new Map(this.itemNodes);
     next.itemToFeatures = new Map(this.itemToFeatures);
     next.featureToItems = new Map(this.featureToItems);
+    next.similarCache = this.similarCache; // catalog is static, safe to share
     const clonedUsers = new Map<string, Map<string, UserEdge>>();
     for (const [uid, map] of this.userEdges.entries()) {
       const clonedEdges = new Map<string, UserEdge>();

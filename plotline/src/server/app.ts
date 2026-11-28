@@ -14,6 +14,8 @@ import {
   addSuggestionToAskRecord,
   setSuggestionVote,
   addCommentToAskRecord,
+  markUserOnboarded,
+  getTrendingWatchCounts,
 } from '../db/queries.ts';
 
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -54,7 +56,8 @@ export function createApp() {
         return res.status(400).json({ error: 'Invalid itemId' });
       }
 
-      const { status, isLiked, rating, review } = req.body ?? {};
+      const { status, isLiked, rating, review, watchProgress, watchSecondsDelta, skipped } =
+        req.body ?? {};
       if (status !== undefined && (typeof status !== 'string' || !VALID_STATUSES.has(status))) {
         return res.status(400).json({ error: 'Invalid item status' });
       }
@@ -72,15 +75,57 @@ export function createApp() {
         return res.status(400).json({ error: 'Review must be at most 500 characters' });
       }
 
+      if (
+        watchProgress !== undefined &&
+        (!Number.isInteger(watchProgress) || watchProgress < 0 || watchProgress > 100)
+      ) {
+        return res.status(400).json({ error: 'watchProgress must be an integer from 0 to 100' });
+      }
+      if (
+        watchSecondsDelta !== undefined &&
+        (!Number.isInteger(watchSecondsDelta) || watchSecondsDelta < 0 || watchSecondsDelta > 6 * 3600)
+      ) {
+        return res.status(400).json({ error: 'watchSecondsDelta must be 0 to 21600' });
+      }
+      if (skipped !== undefined && typeof skipped !== 'boolean') {
+        return res.status(400).json({ error: 'Invalid skipped flag' });
+      }
+
       const saved = await upsertUserEdge(req.dbUser!.id, itemId, {
         status,
         isLiked,
         rating,
         review,
+        watchProgress,
+        watchSecondsDelta,
+        skipped,
       });
       res.json({ edge: saved });
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : 'Failed to save interaction';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // Trending: most-watched titles across all users this week (public).
+  app.get('/api/trending', async (_req, res) => {
+    try {
+      const trending = await getTrendingWatchCounts(7, 20);
+      res.set('Cache-Control', 'public, max-age=60');
+      res.json({ trending });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Failed to load trending';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  // New-user starter picks finished (watched some, skipped some, or dismissed).
+  app.post('/api/me/onboarding', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const user = await markUserOnboarded(req.dbUser!.id);
+      res.json({ user });
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Failed to save onboarding';
       res.status(500).json({ error: msg });
     }
   });

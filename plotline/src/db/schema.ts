@@ -15,6 +15,7 @@ export const users = pgTable('users', {
   uid: text('uid').notNull().unique(),
   email: text('email').notNull(),
   displayName: text('display_name').notNull().default('Plotline Explorer'),
+  onboardedAt: timestamp('onboarded_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -30,6 +31,10 @@ export const userEdges = pgTable(
     isLiked: boolean('is_liked').notNull().default(false),
     rating: integer('rating'),
     review: text('review'),
+    watchProgress: integer('watch_progress').notNull().default(0),
+    watchSeconds: integer('watch_seconds').notNull().default(0),
+    lastWatchedAt: timestamp('last_watched_at'),
+    skipped: boolean('skipped').notNull().default(false),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [uniqueIndex('user_edges_user_item_idx').on(table.userId, table.itemId)]

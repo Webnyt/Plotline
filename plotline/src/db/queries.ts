@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   users,
@@ -62,6 +62,9 @@ export async function upsertUserEdge(
     isLiked?: boolean;
     rating?: number | null;
     review?: string | null;
+    watchProgress?: number;
+    watchSecondsDelta?: number;
+    skipped?: boolean;
   }
 ) {
   try {
@@ -78,27 +81,37 @@ export async function upsertUserEdge(
       updates.rating !== undefined ? updates.rating : (existing?.rating ?? null);
     const nextReview =
       updates.review !== undefined ? updates.review : (existing?.review ?? null);
+    // Progress only ever goes up; seconds accumulate.
+    const nextProgress = Math.max(existing?.watchProgress ?? 0, updates.watchProgress ?? 0);
+    const nextSeconds = (existing?.watchSeconds ?? 0) + Math.max(0, updates.watchSecondsDelta ?? 0);
+    const watched = updates.watchProgress !== undefined || (updates.watchSecondsDelta ?? 0) > 0;
+    const nextLastWatched = watched ? new Date() : (existing?.lastWatchedAt ?? null);
+    // Watching or liking something un-skips it.
+    const nextSkipped =
+      updates.skipped !== undefined
+        ? updates.skipped
+        : watched || updates.isLiked
+          ? false
+          : (existing?.skipped ?? false);
+
+    const values = {
+      status: nextStatus,
+      isLiked: nextLiked,
+      rating: nextRating,
+      review: nextReview,
+      watchProgress: nextProgress,
+      watchSeconds: nextSeconds,
+      lastWatchedAt: nextLastWatched,
+      skipped: nextSkipped,
+      updatedAt: new Date(),
+    };
 
     const result = await db
       .insert(userEdges)
-      .values({
-        userId: dbUserId,
-        itemId,
-        status: nextStatus,
-        isLiked: nextLiked,
-        rating: nextRating,
-        review: nextReview,
-        updatedAt: new Date(),
-      })
+      .values({ userId: dbUserId, itemId, ...values })
       .onConflictDoUpdate({
         target: [userEdges.userId, userEdges.itemId],
-        set: {
-          status: nextStatus,
-          isLiked: nextLiked,
-          rating: nextRating,
-          review: nextReview,
-          updatedAt: new Date(),
-        },
+        set: values,
       })
       .returning();
 
@@ -106,6 +119,41 @@ export async function upsertUserEdge(
   } catch (error) {
     console.error('Database query failed in upsertUserEdge:', error);
     throw new Error('Failed to save item interaction.', { cause: error });
+  }
+}
+
+/** Trending: distinct users who watched each title in the last `days` days. */
+export async function getTrendingWatchCounts(days = 7, limit = 20) {
+  try {
+    const since = new Date(Date.now() - days * 86400000);
+    const rows = await db
+      .select({
+        itemId: userEdges.itemId,
+        watchers: sql<number>`count(distinct ${userEdges.userId})::int`,
+      })
+      .from(userEdges)
+      .where(and(gt(userEdges.watchProgress, 0), gte(userEdges.lastWatchedAt, since)))
+      .groupBy(userEdges.itemId)
+      .orderBy(desc(sql`count(distinct ${userEdges.userId})`))
+      .limit(limit);
+    return rows;
+  } catch (error) {
+    console.error('Database query failed in getTrendingWatchCounts:', error);
+    throw new Error('Failed to load trending titles.', { cause: error });
+  }
+}
+
+export async function markUserOnboarded(dbUserId: number) {
+  try {
+    const result = await db
+      .update(users)
+      .set({ onboardedAt: new Date() })
+      .where(eq(users.id, dbUserId))
+      .returning();
+    return result[0];
+  } catch (error) {
+    console.error('Database query failed in markUserOnboarded:', error);
+    throw new Error('Failed to save onboarding state.', { cause: error });
   }
 }
 

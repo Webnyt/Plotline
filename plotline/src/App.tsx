@@ -9,6 +9,7 @@ import {
   Compass,
   MessageCircleQuestion,
   Bookmark,
+  Sparkles,
   Network,
   RotateCcw,
   LogIn,
@@ -25,9 +26,10 @@ import {
   CustomList,
   UserEdge,
   UserProfile,
+  RecommendationCard,
 } from './core/schema';
 import { PlotlineGraph } from './core/graph';
-import { getMuseSuggestionForAsk } from './core/recommender';
+import { getMuseSuggestionForAsk, getStarterPicks, getWatchNext } from './core/recommender';
 import { computeTasteDNA } from './core/analytics';
 import { CATALOG_ITEMS } from './data/catalog';
 import { DEMO_USERS, INITIAL_USER_EDGES, INITIAL_CUSTOM_LISTS } from './data/users';
@@ -46,11 +48,13 @@ import { LibraryView, LibraryCategoryTab } from './components/LibraryView';
 import { CategoriesView } from './components/CategoriesView';
 import { AsksView } from './components/AsksView';
 import { MyStuffView } from './components/MyStuffView';
-import { GraphLabView } from './components/GraphLabView';
+import { TasteView } from './components/TasteView';
+import { StarterPicksModal } from './components/StarterPicksModal';
+import { HomeDiscovery } from './components/HomeDiscovery';
 import { ItemDetailModal } from './components/ItemDetailModal';
 import { WatchModal } from './components/WatchModal';
 
-type NavTab = 'for-you' | 'explore' | 'asks' | 'my-stuff' | 'graph-lab';
+type NavTab = 'for-you' | 'explore' | 'asks' | 'my-stuff' | 'taste';
 
 const STORAGE_KEY = 'plotline_graph_state_v1';
 
@@ -113,7 +117,7 @@ const NAV_ITEMS: { id: NavTab; label: string; Icon: React.FC<{ className?: strin
   { id: 'explore', label: 'Explore', Icon: Compass },
   { id: 'asks', label: 'Asks', Icon: MessageCircleQuestion },
   { id: 'my-stuff', label: 'My Stuff', Icon: Bookmark },
-  { id: 'graph-lab', label: 'Graph Lab', Icon: Network },
+  { id: 'taste', label: 'My Taste', Icon: Sparkles },
 ];
 
 export default function App() {
@@ -143,7 +147,11 @@ export default function App() {
   const [pivotItemId, setPivotItemId] = useState<string | null>(null);
   const [activeFeatureKey, setActiveFeatureKey] = useState<string | null>(null);
   const [exploreQuery, setExploreQuery] = useState<string>('');
-  const [graphFocusItemId, setGraphFocusItemId] = useState<string>('mov_interstellar');
+  const [tasteFocusItemId, setTasteFocusItemId] = useState<string | null>(null);
+  // undefined = not loaded yet; null = signed-in user hasn't seen starter picks
+  const [onboardedAt, setOnboardedAt] = useState<string | null | undefined>(undefined);
+  const [starterPicks, setStarterPicks] = useState<RecommendationCard[] | null>(null);
+  const autoStarterShownRef = React.useRef(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -183,7 +191,7 @@ export default function App() {
       userId: user.uid,
       name,
       handle,
-      bio: 'Signed in with Google. Your graph edges, lists, and Taste DNA sync across Cloud SQL and Firestore.',
+      bio: 'Signed in with Google. Your watch history, likes and lists are saved to your account.',
       personaLabel: 'My Account',
       personaTagline: 'Synced · Google Account',
       avatarInitials: initials,
@@ -271,6 +279,7 @@ export default function App() {
         const data = await res.json();
         if (cancelled) return;
 
+        setOnboardedAt(data.user?.onboardedAt ?? null);
         const syncedGraph = new PlotlineGraph(CATALOG_ITEMS, []);
         if (Array.isArray(data.edges)) {
           for (const row of data.edges) {
@@ -283,6 +292,12 @@ export default function App() {
               rating: row.rating ?? null,
               review: row.review ?? undefined,
               updatedAt: edgeUpdatedAt,
+              watchProgress: Number(row.watchProgress) || 0,
+              watchSeconds: Number(row.watchSeconds) || 0,
+              lastWatchedAt: row.lastWatchedAt
+                ? new Date(row.lastWatchedAt).toISOString()
+                : undefined,
+              skipped: Boolean(row.skipped),
             });
           }
           setGraph((prev) => {
@@ -297,6 +312,12 @@ export default function App() {
                 rating: row.rating ?? null,
                 review: row.review ?? undefined,
                 updatedAt: edgeUpdatedAt,
+                watchProgress: Number(row.watchProgress) || 0,
+                watchSeconds: Number(row.watchSeconds) || 0,
+                lastWatchedAt: row.lastWatchedAt
+                  ? new Date(row.lastWatchedAt).toISOString()
+                  : undefined,
+                skipped: Boolean(row.skipped),
               });
             }
             return next;
@@ -329,7 +350,7 @@ export default function App() {
           uid: user.uid,
           email: user.email || `${user.uid}@plotline.local`,
           displayName: user.displayName || 'Plotline Explorer',
-          bio: 'Signed in with Google. Your graph edges, lists, and Taste DNA sync across Cloud SQL and Firestore.',
+          bio: 'Signed in with Google. Your watch history, likes and lists are saved to your account.',
           moviesPct: dna.mediaPercentages[MediaType.MOVIE],
           booksPct: dna.mediaPercentages[MediaType.BOOK],
           podcastsPct: dna.mediaPercentages[MediaType.PODCAST],
@@ -402,7 +423,7 @@ export default function App() {
 
   // Helper to persist edge mutation to Cloud SQL + Firestore when signed in
   const persistAuthenticatedEdge = useCallback(
-    async (nextGraph: PlotlineGraph, itemId: string) => {
+    async (nextGraph: PlotlineGraph, itemId: string, watchSecondsDelta = 0) => {
       if (!user || activeUserId !== user.uid) return;
       const edge = nextGraph.getUserEdge(user.uid, itemId);
       if (!edge) return;
@@ -420,6 +441,9 @@ export default function App() {
             isLiked: edge.isLiked,
             rating: edge.rating,
             review: edge.review ?? null,
+            watchProgress: Math.round(edge.watchProgress ?? 0),
+            skipped: edge.skipped ?? false,
+            ...(watchSecondsDelta > 0 ? { watchSecondsDelta: Math.round(watchSecondsDelta) } : {}),
           }),
         }).catch((err) => console.error('Cloud SQL edge sync failed:', err));
       }
@@ -462,8 +486,8 @@ export default function App() {
     if (item) {
       showToast(
         edge.isLiked
-          ? `Added "${item.title}" to liked graph seeds`
-          : `Removed "${item.title}" from liked seeds`
+          ? `Liked "${item.title}". We'll suggest more like it`
+          : `Removed your like from "${item.title}"`
       );
     }
   };
@@ -512,6 +536,27 @@ export default function App() {
   const graphRef = React.useRef(graph);
   graphRef.current = graph;
 
+  const unsentSecondsRef = React.useRef(new Map<string, number>());
+
+  const handleSetSkipped = useCallback(
+    (itemId: string, skipped: boolean, quiet = false) => {
+      const next = graphRef.current.clone();
+      next.setSkipped(activeUserId, itemId, skipped);
+      graphRef.current = next;
+      setGraph(next);
+      void persistAuthenticatedEdge(next, itemId);
+      const item = next.itemNodes.get(itemId);
+      if (item && !quiet) {
+        showToast(
+          skipped
+            ? `Got it. We'll show fewer like "${item.title}"`
+            : `"${item.title}" is back in your picks`
+        );
+      }
+    },
+    [activeUserId, persistAuthenticatedEdge, showToast]
+  );
+
   const handleWatchItem = useCallback((item: MediaItem) => {
     setSelectedItem(null);
     setWatchingItem(item);
@@ -538,13 +583,21 @@ export default function App() {
       graphRef.current = next;
       setGraph(next);
 
-      if (prevStatus !== updatedEdge.status || markCompleted) {
-        void persistAuthenticatedEdge(next, itemId);
+      // Save to the server when something meaningful changed: status, a new
+      // 10% step of progress, or "finished". Seconds are batched until then.
+      const unsent = (unsentSecondsRef.current.get(itemId) ?? 0) + Math.max(0, deltaSeconds);
+      const prevBucket = Math.floor((prevEdge?.watchProgress ?? 0) / 10);
+      const nextBucket = Math.floor((updatedEdge.watchProgress ?? 0) / 10);
+      if (prevStatus !== updatedEdge.status || markCompleted || nextBucket > prevBucket || unsent >= 120) {
+        unsentSecondsRef.current.set(itemId, 0);
+        void persistAuthenticatedEdge(next, itemId, unsent);
+      } else {
+        unsentSecondsRef.current.set(itemId, unsent);
       }
-      if (markCompleted) {
+      if (markCompleted || (prevStatus !== ItemStatus.COMPLETED && updatedEdge.status === ItemStatus.COMPLETED)) {
         const item = next.itemNodes.get(itemId);
         if (item) {
-          showToast(`Marked "${item.title}" as watched in your graph`);
+          showToast(`Finished "${item.title}". Your next picks are updated`);
         }
       }
     },
@@ -588,9 +641,62 @@ export default function App() {
   };
 
   const handleInspectInGraph = (itemId: string) => {
-    setGraphFocusItemId(itemId);
-    setActiveTab('graph-lab');
+    setTasteFocusItemId(itemId);
+    setActiveTab('taste');
   };
+
+  // Starter picks (new users) and "Up next" (based on what you finished)
+  const openStarterPicks = useCallback(() => {
+    setStarterPicks(getStarterPicks(graphRef.current, activeUserId, 8));
+  }, [activeUserId]);
+
+  const finishStarterPicks = useCallback(async () => {
+    setStarterPicks(null);
+    if (!user || onboardedAt) return;
+    setOnboardedAt(new Date().toISOString());
+    try {
+      const token = await getFreshToken();
+      if (token) {
+        await fetch('/api/me/onboarding', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      }
+    } catch (err) {
+      console.warn('Could not save onboarding state:', err);
+    }
+  }, [user, onboardedAt, getFreshToken]);
+
+  // Show starter picks once to a signed-in user who is brand new.
+  useEffect(() => {
+    if (!user || activeUserId !== user.uid || onboardedAt !== null) return;
+    if (autoStarterShownRef.current) return;
+    if (graph.hasAnyActivity(user.uid)) return;
+    autoStarterShownRef.current = true;
+    openStarterPicks();
+  }, [user, activeUserId, onboardedAt, graph, openStarterPicks]);
+
+  const watchNext = useMemo(() => getWatchNext(graph, activeUserId, 4), [graph, activeUserId]);
+
+  // Trending: most-watched titles across all users this week (server).
+  const [serverTrending, setServerTrending] = useState<Map<string, number>>(new Map());
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/trending')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data || !Array.isArray(data.trending)) return;
+        setServerTrending(
+          new Map(
+            data.trending.map((t: { itemId: string; watchers: number }) => [t.itemId, Number(t.watchers) || 0])
+          )
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab]);
 
   // Asks & Muse Handlers (persisting to Cloud SQL when authenticated)
   const handleUpvoteSuggestion = async (askId: string, suggestionId: string) => {
@@ -982,7 +1088,7 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setActiveTab('graph-lab')}
+                  onClick={() => setActiveTab('taste')}
                   className="h-9 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-colors"
                 >
                   <span className="w-5 h-5 rounded-full bg-[#FF5A5F] text-white text-[10px] font-bold flex items-center justify-center">
@@ -1056,6 +1162,19 @@ export default function App() {
       {/* MAIN CONTENT VIEWPORT                                     */}
       {/* ========================================================= */}
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-7 pb-24 md:pb-12">
+        {activeTab === 'for-you' && (
+          <HomeDiscovery
+            graph={graph}
+            userId={activeUserId}
+            serverTrending={serverTrending}
+            onWatch={handleWatchItem}
+            onSkip={(id) => handleSetSkipped(id, true)}
+            onSelect={setSelectedItem}
+            onExploreFeature={handleExploreFeature}
+            onOpenStarterPicks={openStarterPicks}
+          />
+        )}
+
         {activeTab === 'for-you' && (
           <VideoBoxHomeView
             graph={graph}
@@ -1201,19 +1320,18 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'graph-lab' && (
-          <GraphLabView
+        {activeTab === 'taste' && (
+          <TasteView
             graph={graph}
-            users={allProfiles}
-            activeUser={activeUser}
-            focusItemId={graphFocusItemId}
-            onSwitchUser={(uid) => {
-              setActiveUserId(uid);
-              const u = allProfiles.find((x) => x.userId === uid);
-              if (u) showToast(`Switched to ${u.name} (${u.personaLabel})`);
-            }}
-            onSetFocusItemId={setGraphFocusItemId}
-            onSelectItem={setSelectedItem}
+            userId={activeUserId}
+            userName={activeUser.name}
+            focusItemId={tasteFocusItemId}
+            onClearFocus={() => setTasteFocusItemId(null)}
+            onWatch={handleWatchItem}
+            onSkip={(id) => handleSetSkipped(id, true)}
+            onUnskip={(id) => handleSetSkipped(id, false)}
+            onSelect={setSelectedItem}
+            onOpenStarterPicks={openStarterPicks}
             onExploreFeature={handleExploreFeature}
           />
         )}
@@ -1223,7 +1341,7 @@ export default function App() {
       <footer className="hidden md:block border-t border-slate-200 bg-white py-5">
         <div className="max-w-7xl mx-auto px-6 flex items-center justify-between text-xs text-slate-500">
           <span>
-            Plotline · Cross-Media Bipartite Graph Discovery ({CATALOG_ITEMS.length} Titles · Jaccard · Multi-Seed Walk · BFS)
+            Plotline · {CATALOG_ITEMS.length} titles · Picks that learn from what you watch
           </span>
           <div className="flex items-center gap-4">
             <select
@@ -1315,6 +1433,23 @@ export default function App() {
             setWatchingItem(null);
             handleFindSimilar(itemId);
           }}
+          upNext={watchNext.filter((c) => c.item.itemId !== watchingItem.itemId)}
+          onWatchNext={(item) => setWatchingItem(item)}
+          onSkip={(id) => handleSetSkipped(id, true)}
+        />
+      )}
+
+      {/* New-user starter picks */}
+      {starterPicks && (
+        <StarterPicksModal
+          userName={activeUser.name}
+          picks={starterPicks}
+          onWatch={(item) => {
+            void finishStarterPicks();
+            handleWatchItem(item);
+          }}
+          onSkip={(id) => handleSetSkipped(id, true, true)}
+          onDone={() => void finishStarterPicks()}
         />
       )}
 

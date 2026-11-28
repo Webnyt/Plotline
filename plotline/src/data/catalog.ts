@@ -1,4 +1,5 @@
 import { MediaItem, MediaType } from '../core/schema';
+import { EXTRA_MOVIES, CAST_BY_ID } from './movieGraph';
 import {
   VIDEO_BOX_ITEMS,
   buildDefaultWatchLinks,
@@ -909,5 +910,6 @@ const BASE_CATALOG_ITEMS: MediaItem[] = [
 export const CATALOG_ITEMS: MediaItem[] = [
   ...BASE_CATALOG_ITEMS,
   ...VIDEO_BOX_ITEMS,
-];
+  ...EXTRA_MOVIES,
+].map((item) => (CAST_BY_ID[item.itemId] && !item.cast ? { ...item, cast: CAST_BY_ID[item.itemId] } : item));
 

@@ -12,9 +12,10 @@ import {
   Clock,
   Bookmark,
 } from 'lucide-react';
-import { MediaItem, ItemStatus } from '../core/schema';
+import { MediaItem, ItemStatus, RecommendationCard, FINISHED_PCT, WATCHED_MOST_PCT } from '../core/schema';
 import { PlotlineGraph } from '../core/graph';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { UpNextRow } from './UpNextRow';
 
 interface WatchModalProps {
   item: MediaItem;
@@ -31,7 +32,14 @@ interface WatchModalProps {
   onRate: (itemId: string, rating: number) => void;
   onUpdateStatus: (itemId: string, status: ItemStatus) => void;
   onFindSimilar: (itemId: string) => void;
+  upNext?: RecommendationCard[];
+  onWatchNext?: (item: MediaItem) => void;
+  onSkip?: (itemId: string) => void;
 }
+
+// Without real player progress, time spent only counts up to this much,
+// so leaving the player open never counts as "watched most of it".
+const ESTIMATE_CAP_PCT = 40;
 
 type PlayerMode = 'youtube' | 'mp4';
 
@@ -45,6 +53,9 @@ export const WatchModal: React.FC<WatchModalProps> = ({
   onRate,
   onUpdateStatus,
   onFindSimilar,
+  upNext = [],
+  onWatchNext,
+  onSkip,
 }) => {
   const episodes = item.episodes ?? [];
   const [activeEpisodeIdx, setActiveEpisodeIdx] = useState(0);
@@ -59,7 +70,11 @@ export const WatchModal: React.FC<WatchModalProps> = ({
   );
   const [sessionSeconds, setSessionSeconds] = useState(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const lastSavedTickRef = useRef(0);
+  // True once the player reports real playback position (mp4 or YouTube).
+  const realProgressRef = useRef(false);
+  const lastRealPctRef = useRef(0);
 
   const edge = graph.getUserEdge(userId, item.itemId);
   const isLiked = edge?.isLiked ?? false;
@@ -77,6 +92,8 @@ export const WatchModal: React.FC<WatchModalProps> = ({
   useEffect(() => {
     setSessionSeconds(0);
     lastSavedTickRef.current = 0;
+    realProgressRef.current = false;
+    lastRealPctRef.current = 0;
     setActiveEpisodeIdx(0);
     setPlayerMode(item.youtubeId ? 'youtube' : 'mp4');
     onRecordWatchProgressRef.current(
@@ -99,22 +116,79 @@ export const WatchModal: React.FC<WatchModalProps> = ({
   useEffect(() => {
     if (sessionSeconds > 0 && sessionSeconds - lastSavedTickRef.current >= 15) {
       lastSavedTickRef.current = sessionSeconds;
-      const estimatedPct = Math.min(
-        80,
-        Math.max(watchProgressRef.current, 15 + Math.floor(sessionSeconds / 3))
-      );
-      onRecordWatchProgressRef.current(item.itemId, estimatedPct, 15, false);
+      const pct = realProgressRef.current
+        ? Math.max(watchProgressRef.current, lastRealPctRef.current)
+        : Math.max(
+            watchProgressRef.current,
+            Math.min(ESTIMATE_CAP_PCT, 15 + Math.floor(sessionSeconds / 6))
+          );
+      onRecordWatchProgressRef.current(item.itemId, pct, 15, false);
     }
   }, [sessionSeconds, item.itemId]);
+
+  // Real playback position reported by the player.
+  const reportRealProgress = (pct: number) => {
+    realProgressRef.current = true;
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    lastRealPctRef.current = Math.max(lastRealPctRef.current, clamped);
+    const prev = watchProgressRef.current;
+    if (clamped >= FINISHED_PCT && prev < FINISHED_PCT) {
+      onRecordWatchProgressRef.current(item.itemId, clamped, 0, true);
+    } else if (clamped >= prev + 10) {
+      onRecordWatchProgressRef.current(item.itemId, clamped, 0, false);
+    }
+  };
 
   const handleVideoTimeUpdate = () => {
     const el = videoRef.current;
     if (!el || !Number.isFinite(el.duration) || el.duration <= 0) return;
-    const pct = Math.min(100, Math.round((el.currentTime / el.duration) * 100));
-    if (pct >= watchProgress + 10 || pct >= 85) {
-      onRecordWatchProgress(item.itemId, pct, 5, pct >= 85);
-    }
+    reportRealProgress((el.currentTime / el.duration) * 100);
   };
+
+  // YouTube embeds report position via postMessage when enablejsapi=1.
+  useEffect(() => {
+    if (playerMode !== 'youtube' || !activeYoutubeId) return;
+    let heard = false;
+    const onMessage = (event: MessageEvent) => {
+      if (!/^https:\/\/www\.youtube(-nocookie)?\.com$/.test(event.origin)) return;
+      if (event.source !== iframeRef.current?.contentWindow) return;
+      let data: { event?: string; info?: { currentTime?: number; duration?: number; playerState?: number } };
+      try {
+        data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+      } catch {
+        return;
+      }
+      heard = true;
+      const info = data?.info;
+      if (!info) return;
+      if (info.playerState === 0) {
+        reportRealProgress(100);
+        return;
+      }
+      if (typeof info.currentTime === 'number' && typeof info.duration === 'number' && info.duration > 0) {
+        reportRealProgress((info.currentTime / info.duration) * 100);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    // Ask the player to start sending updates (retry until it answers).
+    let tries = 0;
+    const ping = setInterval(() => {
+      if (heard || tries++ > 20) return clearInterval(ping);
+      iframeRef.current?.contentWindow?.postMessage(
+        JSON.stringify({ event: 'listening', id: 'plotline', channel: 'widget' }),
+        '*'
+      );
+    }, 500);
+    return () => {
+      clearInterval(ping);
+      window.removeEventListener('message', onMessage);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playerMode, activeYoutubeId, item.itemId]);
+
+  const showUpNext =
+    upNext.length > 0 &&
+    (status === ItemStatus.COMPLETED || watchProgress >= WATCHED_MOST_PCT);
 
   const handleExternalLinkClick = () => {
     onRecordWatchProgress(item.itemId, Math.max(watchProgress, 25), 10, false);
@@ -205,7 +279,8 @@ export const WatchModal: React.FC<WatchModalProps> = ({
           {playerMode === 'youtube' && activeYoutubeId ? (
             <iframe
               key={`yt_${activeYoutubeId}`}
-              src={`https://www.youtube-nocookie.com/embed/${activeYoutubeId}?autoplay=1&rel=0&modestbranding=1`}
+              ref={iframeRef}
+              src={`https://www.youtube-nocookie.com/embed/${activeYoutubeId}?autoplay=1&rel=0&modestbranding=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`}
               title={`${item.title} video player`}
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
               allowFullScreen
@@ -263,17 +338,29 @@ export const WatchModal: React.FC<WatchModalProps> = ({
 
         {/* Usage Progress & Interactive Graph Rating Strip */}
         <div className="p-5 space-y-5">
+          {showUpNext && onWatchNext && onSkip && (
+            <UpNextRow
+              dark
+              title="Up next for you"
+              subtitle={`Because you ${status === ItemStatus.COMPLETED ? 'finished' : 'watched most of'} ${item.title}`}
+              cards={upNext.slice(0, 4)}
+              onWatch={onWatchNext}
+              onSkip={onSkip}
+            />
+          )}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-800">
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300 tabular-nums">
                 <Clock className="w-3.5 h-3.5 text-[#FF5A5F]" />
                 <span>
-                  Usage recorded: <strong className="text-white">{status}</strong>
+                  {status === ItemStatus.COMPLETED
+                    ? 'Finished'
+                    : watchProgress >= WATCHED_MOST_PCT
+                      ? 'Watched most of it'
+                      : 'Watching'}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span>Progress {watchProgress}%</span>
-                <span aria-hidden="true">·</span>
-                <span>Session {sessionSeconds}s</span>
+                <span>{watchProgress}% watched</span>
               </div>
               <div className="w-full sm:w-80 h-1.5 rounded-full bg-slate-800 overflow-hidden">
                 <div
@@ -307,7 +394,7 @@ export const WatchModal: React.FC<WatchModalProps> = ({
                 }`}
               >
                 <Check className="w-3.5 h-3.5" />
-                <span>{status === ItemStatus.COMPLETED ? 'Watched' : 'Mark Watched'}</span>
+                <span>{status === ItemStatus.COMPLETED ? 'Finished' : 'I finished this'}</span>
               </button>
 
               <button
@@ -368,7 +455,7 @@ export const WatchModal: React.FC<WatchModalProps> = ({
                 className="text-xs font-semibold text-[#FF5A5F] hover:underline inline-flex items-center gap-1"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>Find Similar in Graph</span>
+                <span>More like this</span>
               </button>
             </div>
 

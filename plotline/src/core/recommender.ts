@@ -11,6 +11,11 @@ import {
   RecommendationCard,
   CommunityAsk,
   cleanFeatureLabel,
+  TasteSignal,
+  TasteSignalKind,
+  GraphPath,
+  FINISHED_PCT,
+  WATCHED_MOST_PCT,
 } from './schema';
 import { PlotlineGraph } from './graph';
 
@@ -89,9 +94,7 @@ export function getSimilarItems(
     const jaccard = computeJaccardSimilarity(targetFeatures, candFeatures);
     if (jaccard.score >= minScore) {
       const cleanTags = jaccard.sharedFeatures.map(cleanFeatureLabel);
-      const reasonText = `Shares ${cleanTags.length} graph trait${
-        cleanTags.length === 1 ? '' : 's'
-      } with ${targetItem.title}: ${cleanTags.slice(0, 3).join(', ')}`;
+      const reasonText = `Like ${targetItem.title}: ${cleanTags.slice(0, 3).join(', ')}`;
 
       results.push({
         item: candItem,
@@ -125,8 +128,12 @@ export function getForYouFeed(
   feedTab: FeedTab = 'For You',
   topK = 24
 ): RecommendationCard[] {
-  const seedItems = graph.getUserLikedItems(userId);
+  const signals = graph.getTasteSignals(userId);
+  const seedItems = signals.map((sig) => sig.item);
+  const signalByTitle = new Map(signals.map((sig) => [sig.item.title, sig]));
   const completedIds = graph.getUserCompletedItemIds(userId);
+  const skippedIds = graph.getUserSkippedItemIds(userId);
+  for (const id of skippedIds) completedIds.add(id); // never re-suggest "not for me"
 
   // Cold start fallback when user has 0 liked/high-rated edges
   if (seedItems.length === 0) {
@@ -153,10 +160,16 @@ export function getForYouFeed(
       reasonText:
         feedTab === 'New This Week'
           ? `Fresh release (${item.year}) · Like or rate titles to personalize your graph`
-          : 'Cold-start top pick · Like any title to unlock multi-seed graph paths',
+          : 'Top rated · Watch or like a few titles and this list becomes yours',
       sharedTags: [...item.genres.slice(0, 2), ...item.moods.slice(0, 2)],
       seedSources: [],
     }));
+  }
+
+  // The main "For You" feed uses the graph traversal engine.
+  if (feedTab === 'For You') {
+    const recs = getGraphRecommendations(graph, userId, { topK, mediaFilter });
+    if (recs.length > 0) return recs;
   }
 
   const seedIds = new Set(seedItems.map((s) => s.itemId));
@@ -215,19 +228,26 @@ export function getForYouFeed(
     };
     let bestSeedTitle = '';
 
-    for (const seed of seedItems) {
-      const seedFeatures = graph.itemToFeatures.get(seed.itemId);
+    let bestWeighted = 0;
+    for (const sig of signals) {
+      const seedFeatures = graph.itemToFeatures.get(sig.item.itemId);
       if (!seedFeatures) continue;
       const j = computeJaccardSimilarity(seedFeatures, candFeatures);
-      if (j.score > bestJaccard.score) {
+      if (j.score * sig.weight > bestWeighted) {
+        bestWeighted = j.score * sig.weight;
         bestJaccard = j;
-        bestSeedTitle = seed.title;
+        bestSeedTitle = sig.item.title;
       }
     }
 
-    // Bonus multiplier for matching multiple liked seed items
+    // Bonus for matching several titles the user enjoyed; small penalty for
+    // looking like titles they skipped.
     const seedCountBonus = 1.0 + 0.16 * (data.seedAttributions.size - 1);
-    let finalScore = Math.min(99.0, bestJaccard.score * 100 * seedCountBonus + 18);
+    const skipPenalty = skippedLookalikePenalty(graph, candFeatures, skippedIds);
+    let finalScore = Math.max(
+      5,
+      Math.min(99.0, bestWeighted * 100 * seedCountBonus + 18 - skipPenalty)
+    );
 
     if (feedTab === 'New This Week' && candItem.year >= 2022) {
       finalScore = Math.min(99.0, finalScore + 8);
@@ -237,16 +257,20 @@ export function getForYouFeed(
       finalScore = Math.min(99.0, finalScore + 6);
     }
 
-    // Order seed sources by most shared traits
+    // Best-matching seed first, then the rest by how much they share
     const seedsOrdered = Array.from(data.seedAttributions.entries())
-      .sort((a, b) => b[1].length - a[1].length)
+      .sort(
+        (a, b) =>
+          Number(b[0] === bestSeedTitle) - Number(a[0] === bestSeedTitle) ||
+          b[1].length - a[1].length
+      )
       .map((entry) => entry[0]);
 
-    let reasonText = 'Based on your Taste DNA graph';
-    if (seedsOrdered.length >= 2) {
-      reasonText = `Because you liked ${seedsOrdered[0]} and ${seedsOrdered[1]}`;
-    } else if (seedsOrdered.length === 1) {
-      reasonText = `Because you liked ${seedsOrdered[0]}`;
+    const lead = signalByTitle.get(seedsOrdered[0]);
+    let reasonText = 'Picked for your taste';
+    if (lead) {
+      reasonText = `Because you ${signalVerb(lead.kind)} ${lead.item.title}`;
+      if (seedsOrdered.length >= 2) reasonText += ` and ${seedsOrdered[1]}`;
     }
 
     results.push({
@@ -277,6 +301,274 @@ export function getForYouFeed(
 
   return results.slice(0, topK);
 }
+
+/** Plain-language verb for why a title counts toward your taste. */
+export function signalVerb(kind: TasteSignalKind): string {
+  if (kind === 'finished') return 'finished';
+  if (kind === 'watched-most') return 'watched most of';
+  return 'liked';
+}
+
+function skippedLookalikePenalty(
+  graph: PlotlineGraph,
+  candFeatures: Set<string>,
+  skippedIds: Set<string>
+): number {
+  let penalty = 0;
+  for (const id of skippedIds) {
+    const f = graph.itemToFeatures.get(id);
+    if (f) penalty += computeJaccardSimilarity(f, candFeatures).score * 12;
+  }
+  return Math.min(penalty, 20);
+}
+
+/** A full-length movie (not a series, show or short). */
+export function isMovie(item: MediaItem): boolean {
+  return (
+    item.mediaType === MediaType.MOVIE &&
+    (item.videoBoxCategory === undefined || item.videoBoxCategory === 'Movie')
+  );
+}
+
+/**
+ * Starter picks for a brand-new user: well-loved movies across different
+ * genres, so whatever they start or skip teaches us something.
+ */
+export function getStarterPicks(
+  graph: PlotlineGraph,
+  userId: string,
+  count = 8
+): RecommendationCard[] {
+  const touched = graph.userEdges.get(userId) ?? new Map();
+  const pool = Array.from(graph.itemNodes.values())
+    .filter((item) => isMovie(item) && !touched.has(item.itemId))
+    .sort((a, b) => b.rating - a.rating || (b.curatorCount ?? 0) - (a.curatorCount ?? 0));
+
+  const picks: MediaItem[] = [];
+  const genreUse = new Map<string, number>();
+  // Pass 1: at most one per main genre; pass 2: fill up with the best of the rest.
+  for (const limit of [1, Infinity]) {
+    for (const item of pool) {
+      if (picks.length >= count) break;
+      if (picks.includes(item)) continue;
+      const main = item.genres[0] ?? 'Other';
+      if ((genreUse.get(main) ?? 0) >= limit) continue;
+      picks.push(item);
+      genreUse.set(main, (genreUse.get(main) ?? 0) + 1);
+    }
+  }
+
+  return picks.map((item) => ({
+    item,
+    matchScore: Math.round((item.rating / 5) * 100),
+    reasonText: `Popular ${item.genres[0] ?? 'pick'}${item.moods[0] ? ` · ${item.moods[0]}` : ''}`,
+    sharedTags: [...item.genres.slice(0, 2), ...item.moods.slice(0, 1)],
+    seedSources: [],
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// Graph traversal recommendation engine
+//
+// From every movie the user WATCHED (finished / most of it) or LIKED, walk:
+//   Movie -SIMILAR_TO(w)-> Movie
+//   Movie <-ACTED_IN- Actor -ACTED_IN-> Movie
+//   Movie <-DIRECTED- Director -DIRECTED-> Movie
+//   Movie -HAS_GENRE-> Genre <-HAS_GENRE- Movie
+// Each path adds (seed weight x edge weight). Candidates reached through more
+// distinct connections get a bonus. Highest total wins.
+// ---------------------------------------------------------------------------
+
+const HOP_WEIGHT = { similar: 1.0, actor: 0.6, director: 0.5, genre: 0.3 } as const;
+const CONNECTION_BONUS = 0.15;
+
+export interface GraphRecOptions {
+  topK?: number;
+  mediaFilter?: MediaType | 'All';
+  moviesOnly?: boolean;
+  /** Boost one seed (e.g. the movie just finished) so it leads the results. */
+  anchorItemId?: string;
+}
+
+/** Seed weight = how strongly the WATCHED/LIKED edge says "more like this". */
+function seedWeight(graph: PlotlineGraph, userId: string, sig: TasteSignal): number {
+  const edge = graph.getUserEdge(userId, sig.item.itemId);
+  const ratingFactor = edge?.rating ? 0.6 + 0.1 * edge.rating : 1; // 1 star 0.7 .. 5 stars 1.1
+  const minutes = (edge?.watchSeconds ?? 0) / 60;
+  const timeFactor = 1 + Math.min(0.15, minutes / 400); // long watches count a bit more
+  return sig.weight * ratingFactor * timeFactor;
+}
+
+/** Very short label for the connection, shown under the reason. */
+export function shortPathLabel(path: GraphPath): string {
+  switch (path.kind) {
+    case 'actor':
+      return `${path.via} is in both`;
+    case 'director':
+      return `Same director: ${path.via}`;
+    case 'similar':
+      return 'Very similar movie';
+    default:
+      return `Also ${path.via}`;
+  }
+}
+
+export function describePath(path: GraphPath, target: string): string {
+  switch (path.kind) {
+    case 'actor':
+      return `${path.via} is in ${path.from} and ${target}`;
+    case 'director':
+      return `Same director as ${path.from} (${path.via})`;
+    case 'similar':
+      return `Similar to ${path.from} (${Math.round(path.weight * 100)}% match)`;
+    default:
+      return `You like ${path.via} movies like ${path.from}`;
+  }
+}
+
+export function getGraphRecommendations(
+  graph: PlotlineGraph,
+  userId: string,
+  options: GraphRecOptions = {}
+): RecommendationCard[] {
+  const { topK = 10, mediaFilter = 'All', moviesOnly = false, anchorItemId } = options;
+  const signals = graph.getTasteSignals(userId);
+  if (signals.length === 0) return [];
+
+  const userMap = graph.userEdges.get(userId) ?? new Map();
+  const seedIds = new Set(signals.map((s) => s.item.itemId));
+  const skippedIds = graph.getUserSkippedItemIds(userId);
+
+  const isExcluded = (id: string) => {
+    if (seedIds.has(id)) return true;
+    const e = userMap.get(id);
+    return Boolean(
+      e &&
+        (e.skipped ||
+          e.status === ItemStatus.COMPLETED ||
+          (e.watchProgress ?? 0) >= WATCHED_MOST_PCT)
+    );
+  };
+  const allowed = (item: MediaItem | undefined): item is MediaItem =>
+    Boolean(item) &&
+    (!moviesOnly || isMovie(item!)) &&
+    (mediaFilter === 'All' || item!.mediaType === mediaFilter);
+
+  const acc = new Map<string, { score: number; paths: GraphPath[]; connections: Set<string> }>();
+  const add = (candId: string, path: GraphPath, connectionKey: string) => {
+    if (isExcluded(candId) || !allowed(graph.itemNodes.get(candId))) return;
+    let a = acc.get(candId);
+    if (!a) acc.set(candId, (a = { score: 0, paths: [], connections: new Set() }));
+    a.score += path.weight;
+    a.paths.push(path);
+    a.connections.add(connectionKey);
+  };
+
+  for (const sig of signals) {
+    const seed = sig.item;
+    let sw = seedWeight(graph, userId, sig);
+    if (anchorItemId && seed.itemId === anchorItemId) sw *= 2.5;
+
+    // Movie -SIMILAR_TO-> Movie
+    for (const edge of graph.getSimilarTo(seed.itemId)) {
+      add(
+        edge.itemId,
+        { from: seed.title, kind: 'similar', weight: sw * HOP_WEIGHT.similar * edge.weight },
+        `similar:${seed.itemId}`
+      );
+    }
+    // Movie <-ACTED_IN- Actor -ACTED_IN-> Movie
+    for (const actor of seed.cast ?? []) {
+      for (const cand of graph.getNodeItems(`actor:${actor}`)) {
+        if (cand.itemId === seed.itemId) continue;
+        add(cand.itemId, { from: seed.title, kind: 'actor', via: actor, weight: sw * HOP_WEIGHT.actor }, `actor:${actor}`);
+      }
+    }
+    // Movie <-DIRECTED- Director -DIRECTED-> Movie
+    for (const cand of graph.getNodeItems(`creator:${seed.creator}`)) {
+      if (cand.itemId === seed.itemId) continue;
+      add(
+        cand.itemId,
+        { from: seed.title, kind: 'director', via: seed.creator, weight: sw * HOP_WEIGHT.director },
+        `director:${seed.creator}`
+      );
+    }
+    // Movie -HAS_GENRE-> Genre <-HAS_GENRE- Movie (big genres count less)
+    for (const genre of seed.genres) {
+      const items = graph.getNodeItems(`genre:${genre}`);
+      const hubDamping = 1 / Math.log2(2 + items.length / 4);
+      for (const cand of items) {
+        if (cand.itemId === seed.itemId) continue;
+        add(
+          cand.itemId,
+          { from: seed.title, kind: 'genre', via: genre, weight: sw * HOP_WEIGHT.genre * hubDamping },
+          `genre:${genre}`
+        );
+      }
+    }
+  }
+
+  const ranked = Array.from(acc.entries()).map(([id, a]) => {
+    const item = graph.itemNodes.get(id)!;
+    let penalty = 0;
+    const feats = graph.itemToFeatures.get(id);
+    if (feats) penalty = skippedLookalikePenalty(graph, feats, skippedIds) / 40;
+    const total = a.score + CONNECTION_BONUS * a.connections.size - penalty;
+    return { item, total, a };
+  });
+  ranked.sort((x, y) => y.total - x.total || y.item.rating - x.item.rating);
+  const best = ranked[0]?.total ?? 1;
+
+  return ranked.slice(0, topK).map(({ item, total, a }) => {
+    // Strongest path first; at most one path per kind+via for display.
+    const seen = new Set<string>();
+    const paths = [...a.paths]
+      .sort((p, q) => q.weight - p.weight)
+      .filter((p) => {
+        const k = `${p.kind}:${p.via ?? p.from}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .slice(0, 3);
+    const lead = paths[0];
+    const leadSignal = signals.find((s) => s.item.title === lead.from);
+    const verb = leadSignal ? signalVerb(leadSignal.kind) : 'watched';
+    return {
+      item,
+      paths,
+      matchScore: Math.max(55, Math.min(99, Math.round(55 + 44 * (total / best)))),
+      reasonText: `Because you ${verb} ${lead.from}`,
+      sharedTags: paths.map((p) => p.via ?? 'Similar').slice(0, 3),
+      seedSources: Array.from(new Set(a.paths.map((p) => p.from))),
+    };
+  });
+}
+
+/**
+ * "Up next": the next movie to watch, led by the one you most recently
+ * finished or watched most of (FINISHED_PCT / WATCHED_MOST_PCT).
+ * Empty until the user has watched at least half of something.
+ */
+export function getWatchNext(
+  graph: PlotlineGraph,
+  userId: string,
+  count = 4
+): RecommendationCard[] {
+  const anchor = graph
+    .getTasteSignals(userId)
+    .filter((s) => s.kind !== 'liked')
+    .sort((a, b) => b.at.localeCompare(a.at))[0];
+  if (!anchor) return [];
+  return getGraphRecommendations(graph, userId, {
+    topK: count,
+    moviesOnly: true,
+    anchorItemId: anchor.item.itemId,
+  });
+}
+
+/** Re-exported so UI code can label progress consistently. */
+export { FINISHED_PCT, WATCHED_MOST_PCT };
 
 /**
  * Tag Hub Traversal & Degree Centrality Ranking.
