@@ -1,0 +1,169 @@
+{
+  "entities": {
+    "UserProfilePublic": {
+      "title": "UserProfilePublic",
+      "description": "Public display metadata and live Taste DNA summary for a Plotline user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "moviesPct": {
+          "type": "number"
+        },
+        "booksPct": {
+          "type": "number"
+        },
+        "podcastsPct": {
+          "type": "number"
+        },
+        "totalInteractions": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "moviesPct",
+        "booksPct",
+        "podcastsPct",
+        "totalInteractions",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Strictly owner-only private PII record for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "UserGraphEdge": {
+      "title": "UserGraphEdge",
+      "description": "Directed user-to-title interaction edge synced in Firestore for real-time cross-device graph updates.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["None", "Want to Watch/Read", "In Progress", "Completed"]
+        },
+        "isLiked": {
+          "type": "boolean"
+        },
+        "rating": {
+          "type": "number"
+        },
+        "review": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "itemId", "status", "isLiked", "updatedAt"]
+    },
+    "UserCustomList": {
+      "title": "UserCustomList",
+      "description": "User-curated cross-media list stored under their account.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "itemIds": {
+          "type": "array",
+          "description": "Bounded list of up to 50 catalog item IDs."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "name", "itemIds", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfilePublic"
+      },
+      "description": "User profile summary and Taste DNA metrics."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": {
+        "$ref": "#/entities/UserPrivateInfo"
+      },
+      "description": "Isolated owner-only PII document storing user email."
+    },
+    "/users/{userId}/graphEdges/{itemId}": {
+      "schema": {
+        "$ref": "#/entities/UserGraphEdge"
+      },
+      "description": "Real-time user graph interaction edges (liked, status, rating)."
+    },
+    "/users/{userId}/customLists/{listId}": {
+      "schema": {
+        "$ref": "#/entities/UserCustomList"
+      },
+      "description": "Real-time user-curated cross-media lists."
+    }
+  }
+}

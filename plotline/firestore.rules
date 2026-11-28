@@ -1,0 +1,163 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidPublicProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid',
+        'displayName',
+        'moviesPct',
+        'booksPct',
+        'podcastsPct',
+        'totalInteractions',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid',
+        'displayName',
+        'bio',
+        'moviesPct',
+        'booksPct',
+        'podcastsPct',
+        'totalInteractions',
+        'updatedAt'
+      ]) &&
+      data.uid == userId &&
+      isValidId(data.uid) &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+      (!('bio' in data) || (data.bio is string && data.bio.size() <= 300)) &&
+      data.moviesPct is number && data.moviesPct >= 0 && data.moviesPct <= 100 &&
+      data.booksPct is number && data.booksPct >= 0 && data.booksPct <= 100 &&
+      data.podcastsPct is number && data.podcastsPct >= 0 && data.podcastsPct <= 100 &&
+      data.totalInteractions is int && data.totalInteractions >= 0 && data.totalInteractions <= 5000 &&
+      data.updatedAt == request.time;
+    }
+
+    function isValidPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt']) &&
+      data.keys().hasOnly(['uid', 'email', 'updatedAt']) &&
+      data.uid == userId &&
+      isValidId(data.uid) &&
+      data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+      data.updatedAt == request.time;
+    }
+
+    function isValidStatus(status) {
+      return status in ['None', 'Want to Watch/Read', 'In Progress', 'Completed'];
+    }
+
+    function isValidGraphEdge(data, userId, itemId) {
+      return data.keys().hasAll(['uid', 'itemId', 'status', 'isLiked', 'updatedAt']) &&
+      data.keys().hasOnly(['uid', 'itemId', 'status', 'isLiked', 'rating', 'review', 'updatedAt']) &&
+      data.uid == userId &&
+      isValidId(data.uid) &&
+      data.itemId == itemId &&
+      isValidId(data.itemId) &&
+      data.status is string && isValidStatus(data.status) &&
+      data.isLiked is bool &&
+      (!('rating' in data) || data.rating == null || (data.rating is int && data.rating >= 1 && data.rating <= 5)) &&
+      (!('review' in data) || data.review == null || (data.review is string && data.review.size() <= 500)) &&
+      data.updatedAt == request.time;
+    }
+
+    function isValidCustomList(data, userId) {
+      return data.keys().hasAll(['uid', 'name', 'itemIds', 'updatedAt']) &&
+      data.keys().hasOnly(['uid', 'name', 'description', 'itemIds', 'updatedAt']) &&
+      data.uid == userId &&
+      isValidId(data.uid) &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+      (!('description' in data) || (data.description is string && data.description.size() <= 240)) &&
+      data.itemIds is list && data.itemIds.size() <= 50 &&
+      (data.itemIds.size() == 0 || (data.itemIds[0] is string && data.itemIds[0].size() <= 128)) &&
+      data.updatedAt == request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isValidId(userId) && isOwner(userId) && isValidPublicProfile(incoming(), userId);
+      allow update: if isValidId(userId) && isOwner(userId) &&
+        isValidPublicProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'bio',
+          'moviesPct',
+          'booksPct',
+          'podcastsPct',
+          'totalInteractions',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(docId) && isOwner(userId) && isValidPrivateInfo(incoming(), userId);
+        allow update: if isValidId(userId) && isValidId(docId) && isOwner(userId) &&
+          isValidPrivateInfo(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /graphEdges/{itemId} {
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(itemId) && isOwner(userId) &&
+          isValidGraphEdge(incoming(), userId, itemId);
+        allow update: if isValidId(userId) && isValidId(itemId) && isOwner(userId) &&
+          isValidGraphEdge(incoming(), userId, itemId) &&
+          incoming().uid == existing().uid &&
+          incoming().itemId == existing().itemId &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'isLiked',
+            'rating',
+            'review',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+      }
+
+      match /customLists/{listId} {
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(listId) && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(listId) && isOwner(userId) &&
+          isValidCustomList(incoming(), userId);
+        allow update: if isValidId(userId) && isValidId(listId) && isOwner(userId) &&
+          isValidCustomList(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'description',
+            'itemIds',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(listId) && isOwner(userId);
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Plotline",
+  "description": "Cross-media graph discovery app connecting TV & Movies, Books, and Podcasts via bipartite similarity, Taste DNA analytics, and BFS pathfinding.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,408 @@
+import { and, desc, eq, sql } from 'drizzle-orm';
+import { db } from './index.ts';
+import {
+  users,
+  userEdges,
+  customLists,
+  communityAsks,
+  askSuggestions,
+  askComments,
+} from './schema.ts';
+import { INITIAL_ASKS } from '../data/asks.ts';
+
+export async function getOrCreateUser(uid: string, email: string, displayName: string) {
+  try {
+    const result = await db
+      .insert(users)
+      .values({
+        uid,
+        email,
+        displayName: displayName || 'Plotline Explorer',
+      })
+      .onConflictDoUpdate({
+        target: users.uid,
+        set: {
+          email,
+          displayName: displayName || 'Plotline Explorer',
+        },
+      })
+      .returning();
+
+    return result[0];
+  } catch (error) {
+    console.error('Database query failed in getOrCreateUser:', error);
+    throw new Error('Failed to sync user profile.', { cause: error });
+  }
+}
+
+export async function getUserGraphData(dbUserId: number) {
+  try {
+    const [edges, lists] = await Promise.all([
+      db.select().from(userEdges).where(eq(userEdges.userId, dbUserId)),
+      db
+        .select()
+        .from(customLists)
+        .where(eq(customLists.userId, dbUserId))
+        .orderBy(desc(customLists.createdAt)),
+    ]);
+
+    return { edges, lists };
+  } catch (error) {
+    console.error('Database query failed in getUserGraphData:', error);
+    throw new Error('Failed to load user graph state.', { cause: error });
+  }
+}
+
+export async function upsertUserEdge(
+  dbUserId: number,
+  itemId: string,
+  updates: {
+    status?: string;
+    isLiked?: boolean;
+    rating?: number | null;
+    review?: string | null;
+  }
+) {
+  try {
+    const existingRows = await db
+      .select()
+      .from(userEdges)
+      .where(and(eq(userEdges.userId, dbUserId), eq(userEdges.itemId, itemId)))
+      .limit(1);
+
+    const existing = existingRows[0];
+    const nextStatus = updates.status ?? existing?.status ?? 'None';
+    const nextLiked = updates.isLiked ?? existing?.isLiked ?? false;
+    const nextRating =
+      updates.rating !== undefined ? updates.rating : (existing?.rating ?? null);
+    const nextReview =
+      updates.review !== undefined ? updates.review : (existing?.review ?? null);
+
+    const result = await db
+      .insert(userEdges)
+      .values({
+        userId: dbUserId,
+        itemId,
+        status: nextStatus,
+        isLiked: nextLiked,
+        rating: nextRating,
+        review: nextReview,
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: [userEdges.userId, userEdges.itemId],
+        set: {
+          status: nextStatus,
+          isLiked: nextLiked,
+          rating: nextRating,
+          review: nextReview,
+          updatedAt: new Date(),
+        },
+      })
+      .returning();
+
+    return result[0];
+  } catch (error) {
+    console.error('Database query failed in upsertUserEdge:', error);
+    throw new Error('Failed to save item interaction.', { cause: error });
+  }
+}
+
+export async function createUserCustomList(
+  dbUserId: number,
+  name: string,
+  description: string
+) {
+  try {
+    const result = await db
+      .insert(customLists)
+      .values({
+        userId: dbUserId,
+        name,
+        description,
+        itemIds: [],
+      })
+      .returning();
+
+    return result[0];
+  } catch (error) {
+    console.error('Database query failed in createUserCustomList:', error);
+    throw new Error('Failed to create custom list.', { cause: error });
+  }
+}
+
+export async function toggleItemInUserCustomList(
+  dbUserId: number,
+  listId: number,
+  itemId: string
+) {
+  try {
+    const rows = await db
+      .select()
+      .from(customLists)
+      .where(and(eq(customLists.id, listId), eq(customLists.userId, dbUserId)))
+      .limit(1);
+
+    const list = rows[0];
+    if (!list) return null;
+
+    const currentIds = Array.isArray(list.itemIds) ? list.itemIds : [];
+    const exists = currentIds.includes(itemId);
+    const nextIds = exists
+      ? currentIds.filter((id) => id !== itemId)
+      : [...currentIds, itemId].slice(0, 50);
+
+    const updated = await db
+      .update(customLists)
+      .set({ itemIds: nextIds })
+      .where(and(eq(customLists.id, listId), eq(customLists.userId, dbUserId)))
+      .returning();
+
+    return updated[0];
+  } catch (error) {
+    console.error('Database query failed in toggleItemInUserCustomList:', error);
+    throw new Error('Failed to update custom list.', { cause: error });
+  }
+}
+
+export async function ensureSeededCommunityAsks() {
+  try {
+    const existing = await db.select().from(communityAsks).limit(1);
+    if (existing.length > 0) return;
+
+    for (const ask of INITIAL_ASKS) {
+      const inserted = await db
+        .insert(communityAsks)
+        .values({
+          clientAskId: ask.id,
+          authorUid: 'seed_community',
+          authorName: ask.authorName,
+          authorHandle: ask.authorHandle,
+          authorInitials: ask.authorInitials,
+          question: ask.question,
+          mediaFocus: ask.mediaFocus,
+          genreTags: ask.genreTags,
+          moodTags: ask.moodTags,
+          votes: ask.votes,
+          views: ask.views,
+          cardGradient: ask.cardGradient,
+        })
+        .onConflictDoNothing()
+        .returning();
+
+      const askRow = inserted[0];
+      if (!askRow) continue;
+
+      for (const sug of ask.suggestions) {
+        await db.insert(askSuggestions).values({
+          askId: askRow.id,
+          itemId: sug.itemId,
+          suggestedBy: sug.suggestedBy,
+          suggestedByUid: 'seed_community',
+          isMuse: sug.isMuse,
+          museReason: sug.museReason ?? null,
+          upvotes: sug.upvotes,
+          commentText: sug.commentText,
+        });
+      }
+
+      for (const com of ask.comments) {
+        await db.insert(askComments).values({
+          askId: askRow.id,
+          authorUid: 'seed_community',
+          authorName: com.authorName,
+          authorInitials: com.authorInitials,
+          text: com.text,
+        });
+      }
+    }
+  } catch (error) {
+    console.error('Database query failed in ensureSeededCommunityAsks:', error);
+    throw new Error('Failed to initialize community asks.', { cause: error });
+  }
+}
+
+export async function getCommunityAsksWithDetails() {
+  try {
+    await ensureSeededCommunityAsks();
+
+    const [asksRows, sugRows, comRows] = await Promise.all([
+      db.select().from(communityAsks).orderBy(desc(communityAsks.createdAt)),
+      db.select().from(askSuggestions).orderBy(desc(askSuggestions.upvotes)),
+      db.select().from(askComments).orderBy(askComments.createdAt),
+    ]);
+
+    return asksRows.map((ask) => ({
+      id: ask.clientAskId,
+      dbId: ask.id,
+      authorName: ask.authorName,
+      authorHandle: ask.authorHandle,
+      authorInitials: ask.authorInitials,
+      question: ask.question,
+      mediaFocus: ask.mediaFocus,
+      genreTags: ask.genreTags,
+      moodTags: ask.moodTags,
+      votes: ask.votes,
+      views: ask.views,
+      cardGradient: ask.cardGradient,
+      suggestions: sugRows
+        .filter((s) => s.askId === ask.id)
+        .map((s) => ({
+          id: String(s.id),
+          itemId: s.itemId,
+          suggestedBy: s.suggestedBy,
+          isMuse: s.isMuse,
+          museReason: s.museReason ?? undefined,
+          upvotes: s.upvotes,
+          commentText: s.commentText,
+        })),
+      comments: comRows
+        .filter((c) => c.askId === ask.id)
+        .map((c) => ({
+          id: String(c.id),
+          authorName: c.authorName,
+          authorInitials: c.authorInitials,
+          text: c.text,
+          timestamp: c.createdAt.toLocaleDateString('en-US', {
+            month: 'short',
+            day: 'numeric',
+          }),
+        })),
+    }));
+  } catch (error) {
+    console.error('Database query failed in getCommunityAsksWithDetails:', error);
+    throw new Error('Failed to load community asks.', { cause: error });
+  }
+}
+
+export async function createCommunityAskRecord(params: {
+  clientAskId: string;
+  authorUid: string;
+  authorName: string;
+  authorHandle: string;
+  authorInitials: string;
+  question: string;
+  mediaFocus: string;
+  moodTags: string[];
+}) {
+  try {
+    const inserted = await db
+      .insert(communityAsks)
+      .values({
+        clientAskId: params.clientAskId,
+        authorUid: params.authorUid,
+        authorName: params.authorName,
+        authorHandle: params.authorHandle,
+        authorInitials: params.authorInitials,
+        question: params.question,
+        mediaFocus: params.mediaFocus,
+        genreTags: [],
+        moodTags: params.moodTags,
+        votes: 1,
+        views: 1,
+        cardGradient: 'from-[#FF5A5F] via-[#F97316] to-[#B45309]',
+      })
+      .returning();
+
+    return inserted[0];
+  } catch (error) {
+    console.error('Database query failed in createCommunityAskRecord:', error);
+    throw new Error('Failed to create community ask.', { cause: error });
+  }
+}
+
+export async function addSuggestionToAskRecord(
+  clientAskId: string,
+  params: {
+    itemId: string;
+    suggestedBy: string;
+    suggestedByUid: string;
+    isMuse: boolean;
+    museReason?: string;
+    commentText: string;
+  }
+) {
+  try {
+    const askRows = await db
+      .select()
+      .from(communityAsks)
+      .where(eq(communityAsks.clientAskId, clientAskId))
+      .limit(1);
+
+    const ask = askRows[0];
+    if (!ask) return null;
+
+    const inserted = await db
+      .insert(askSuggestions)
+      .values({
+        askId: ask.id,
+        itemId: params.itemId,
+        suggestedBy: params.suggestedBy,
+        suggestedByUid: params.suggestedByUid,
+        isMuse: params.isMuse,
+        museReason: params.museReason ?? null,
+        upvotes: 1,
+        commentText: params.commentText,
+      })
+      .returning();
+
+    return inserted[0];
+  } catch (error) {
+    console.error('Database query failed in addSuggestionToAskRecord:', error);
+    throw new Error('Failed to add suggestion.', { cause: error });
+  }
+}
+
+export async function incrementSuggestionUpvote(suggestionId: number, delta: number) {
+  try {
+    const updated = await db
+      .update(askSuggestions)
+      .set({
+        upvotes: sql`GREATEST(0, ${askSuggestions.upvotes} + ${delta})`,
+      })
+      .where(eq(askSuggestions.id, suggestionId))
+      .returning();
+
+    return updated[0] ?? null;
+  } catch (error) {
+    console.error('Database query failed in incrementSuggestionUpvote:', error);
+    throw new Error('Failed to update suggestion upvote.', { cause: error });
+  }
+}
+
+export async function addCommentToAskRecord(
+  clientAskId: string,
+  params: {
+    authorUid: string;
+    authorName: string;
+    authorInitials: string;
+    text: string;
+  }
+) {
+  try {
+    const askRows = await db
+      .select()
+      .from(communityAsks)
+      .where(eq(communityAsks.clientAskId, clientAskId))
+      .limit(1);
+
+    const ask = askRows[0];
+    if (!ask) return null;
+
+    const inserted = await db
+      .insert(askComments)
+      .values({
+        askId: ask.id,
+        authorUid: params.authorUid,
+        authorName: params.authorName,
+        authorInitials: params.authorInitials,
+        text: params.text,
+      })
+      .returning();
+
+    return inserted[0];
+  } catch (error) {
+    console.error('Database query failed in addCommentToAskRecord:', error);
+    throw new Error('Failed to post comment.', { cause: error });
+  }
+}

@@ -1,0 +1,1329 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import {
+  Home,
+  Compass,
+  MessageCircleQuestion,
+  Bookmark,
+  Network,
+  RotateCcw,
+  LogIn,
+  LogOut,
+  LayoutGrid,
+  SlidersHorizontal,
+} from 'lucide-react';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import {
+  MediaItem,
+  MediaType,
+  ItemStatus,
+  CommunityAsk,
+  CustomList,
+  UserEdge,
+  UserProfile,
+} from './core/schema';
+import { PlotlineGraph } from './core/graph';
+import { getMuseSuggestionForAsk } from './core/recommender';
+import { computeTasteDNA } from './core/analytics';
+import { CATALOG_ITEMS } from './data/catalog';
+import { DEMO_USERS, INITIAL_USER_EDGES, INITIAL_CUSTOM_LISTS } from './data/users';
+import { INITIAL_ASKS } from './data/asks';
+import { useAuth } from './contexts/AuthContext';
+import {
+  db,
+  OperationType,
+  handleFirestoreError,
+  syncUserProfileToFirestore,
+  syncUserEdgeToFirestore,
+  syncCustomListToFirestore,
+} from './lib/firebase';
+import { VideoBoxHomeView } from './components/VideoBoxHomeView';
+import { LibraryView, LibraryCategoryTab } from './components/LibraryView';
+import { CategoriesView } from './components/CategoriesView';
+import { AsksView } from './components/AsksView';
+import { MyStuffView } from './components/MyStuffView';
+import { GraphLabView } from './components/GraphLabView';
+import { ItemDetailModal } from './components/ItemDetailModal';
+import { WatchModal } from './components/WatchModal';
+
+type NavTab = 'for-you' | 'explore' | 'asks' | 'my-stuff' | 'graph-lab';
+
+const STORAGE_KEY = 'plotline_graph_state_v1';
+
+interface PersistedState {
+  activeUserId: string;
+  edges: UserEdge[];
+  asks: CommunityAsk[];
+  customLists: Record<string, CustomList[]>;
+}
+
+function serializeEdges(graph: PlotlineGraph): UserEdge[] {
+  const list: UserEdge[] = [];
+  for (const userMap of graph.userEdges.values()) {
+    for (const edge of userMap.values()) {
+      list.push(edge);
+    }
+  }
+  return list;
+}
+
+function loadInitialState(): {
+  graph: PlotlineGraph;
+  activeUserId: string;
+  asks: CommunityAsk[];
+  customLists: Record<string, CustomList[]>;
+} {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed: PersistedState = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.edges) && Array.isArray(parsed.asks)) {
+        const seedTimestampMap = new Map(
+          INITIAL_USER_EDGES.map((e) => [`${e.userId}::${e.itemId}`, e.updatedAt])
+        );
+        const hydratedEdges = parsed.edges.map((e) => ({
+          ...e,
+          updatedAt: e.updatedAt || seedTimestampMap.get(`${e.userId}::${e.itemId}`),
+        }));
+        return {
+          graph: new PlotlineGraph(CATALOG_ITEMS, hydratedEdges),
+          activeUserId: parsed.activeUserId || DEMO_USERS[0].userId,
+          asks: parsed.asks,
+          customLists: parsed.customLists || INITIAL_CUSTOM_LISTS,
+        };
+      }
+    }
+  } catch {
+    // Fallback to seed state
+  }
+  return {
+    graph: new PlotlineGraph(CATALOG_ITEMS, INITIAL_USER_EDGES),
+    activeUserId: DEMO_USERS[0].userId,
+    asks: INITIAL_ASKS,
+    customLists: INITIAL_CUSTOM_LISTS,
+  };
+}
+
+const NAV_ITEMS: { id: NavTab; label: string; Icon: React.FC<{ className?: string }> }[] = [
+  { id: 'for-you', label: 'Home', Icon: Home },
+  { id: 'explore', label: 'Explore', Icon: Compass },
+  { id: 'asks', label: 'Asks', Icon: MessageCircleQuestion },
+  { id: 'my-stuff', label: 'My Stuff', Icon: Bookmark },
+  { id: 'graph-lab', label: 'Graph Lab', Icon: Network },
+];
+
+export default function App() {
+  const {
+    user,
+    loading: authLoading,
+    authError,
+    signInWithGoogle,
+    signOutUser,
+    getFreshToken,
+  } = useAuth();
+
+  const [initial] = useState(() => loadInitialState());
+  const [graph, setGraph] = useState<PlotlineGraph>(initial.graph);
+  const [activeUserId, setActiveUserId] = useState<string>(initial.activeUserId);
+  const [asks, setAsks] = useState<CommunityAsk[]>(initial.asks);
+  const [customListsByUser, setCustomListsByUser] = useState<Record<string, CustomList[]>>(
+    initial.customLists
+  );
+
+  const [activeTab, setActiveTab] = useState<NavTab>('for-you');
+  const [selectedItem, setSelectedItem] = useState<MediaItem | null>(null);
+  const [watchingItem, setWatchingItem] = useState<MediaItem | null>(null);
+
+  const [libraryCategory, setLibraryCategory] = useState<LibraryCategoryTab>('ALL');
+  const [exploreSubView, setExploreSubView] = useState<'library' | 'categories'>('library');
+  const [pivotItemId, setPivotItemId] = useState<string | null>(null);
+  const [activeFeatureKey, setActiveFeatureKey] = useState<string | null>(null);
+  const [exploreQuery, setExploreQuery] = useState<string>('');
+  const [graphFocusItemId, setGraphFocusItemId] = useState<string>('mov_interstellar');
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 2600);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  useEffect(() => {
+    if (authError && !authError.includes('popup-closed-by-user')) {
+      showToast(authError);
+    }
+  }, [authError, showToast]);
+
+  // Build dynamic authenticated UserProfile when signed in with Google
+  const authProfile: UserProfile | null = useMemo(() => {
+    if (!user) return null;
+    const name = user.displayName || user.email?.split('@')[0] || 'My Account';
+    const initials =
+      name
+        .split(/\s+/)
+        .map((p) => p[0]?.toUpperCase() || '')
+        .join('')
+        .slice(0, 2) || 'PL';
+    const handle =
+      '@' +
+      (user.email?.split('@')[0] || name)
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '_')
+        .slice(0, 18);
+
+    return {
+      userId: user.uid,
+      name,
+      handle,
+      bio: 'Signed in with Google. Your graph edges, lists, and Taste DNA sync across Cloud SQL and Firestore.',
+      personaLabel: 'My Account',
+      personaTagline: 'Synced · Google Account',
+      avatarInitials: initials,
+      avatarGradient: 'from-[#FF5A5F] to-[#F97316]',
+      followers: '—',
+      following: '—',
+    };
+  }, [user]);
+
+  const allProfiles: UserProfile[] = useMemo(() => {
+    return authProfile ? [authProfile, ...DEMO_USERS] : DEMO_USERS;
+  }, [authProfile]);
+
+  const isViewingAuthUser = Boolean(user && activeUserId === user.uid);
+
+  // Switch automatically when auth state changes (sign-in / sign-out) without locking out demo persona switching
+  const prevAuthUidRef = React.useRef<string | null>(null);
+  useEffect(() => {
+    const nextUid = user?.uid ?? null;
+    if (nextUid !== prevAuthUidRef.current) {
+      prevAuthUidRef.current = nextUid;
+      if (nextUid) {
+        setActiveUserId(nextUid);
+      } else if (!DEMO_USERS.some((u) => u.userId === activeUserId)) {
+        setActiveUserId(DEMO_USERS[0].userId);
+      }
+    }
+  }, [user, activeUserId]);
+
+  // Persist demo persona local state
+  useEffect(() => {
+    try {
+      const payload: PersistedState = {
+        activeUserId: DEMO_USERS.some((u) => u.userId === activeUserId)
+          ? activeUserId
+          : DEMO_USERS[0].userId,
+        edges: serializeEdges(graph).filter((e) =>
+          DEMO_USERS.some((u) => u.userId === e.userId)
+        ),
+        asks,
+        customLists: customListsByUser,
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [graph, activeUserId, asks, customListsByUser]);
+
+  // Load Community Asks from Cloud SQL backend
+  const fetchAsksFromBackend = useCallback(async () => {
+    try {
+      const res = await fetch('/api/asks');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.asks) && data.asks.length > 0) {
+        setAsks(data.asks);
+      }
+    } catch {
+      // Keep local seed if offline
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchAsksFromBackend();
+  }, [fetchAsksFromBackend]);
+
+  // Load authenticated user's Cloud SQL state & attach Firestore real-time listeners
+  useEffect(() => {
+    if (authLoading || !user) return;
+
+    let cancelled = false;
+
+    const loadBackendMe = async () => {
+      try {
+        const token = await getFreshToken();
+        if (!token || cancelled) return;
+
+        const res = await fetch('/api/me', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled) return;
+
+        const syncedGraph = new PlotlineGraph(CATALOG_ITEMS, []);
+        if (Array.isArray(data.edges)) {
+          for (const row of data.edges) {
+            const edgeUpdatedAt = row.updatedAt
+              ? new Date(row.updatedAt).toISOString()
+              : undefined;
+            syncedGraph.setUserEdge(user.uid, row.itemId, {
+              status: (row.status as ItemStatus) || ItemStatus.NONE,
+              isLiked: Boolean(row.isLiked),
+              rating: row.rating ?? null,
+              review: row.review ?? undefined,
+              updatedAt: edgeUpdatedAt,
+            });
+          }
+          setGraph((prev) => {
+            const next = prev.clone();
+            for (const row of data.edges) {
+              const edgeUpdatedAt = row.updatedAt
+                ? new Date(row.updatedAt).toISOString()
+                : undefined;
+              next.setUserEdge(user.uid, row.itemId, {
+                status: (row.status as ItemStatus) || ItemStatus.NONE,
+                isLiked: Boolean(row.isLiked),
+                rating: row.rating ?? null,
+                review: row.review ?? undefined,
+                updatedAt: edgeUpdatedAt,
+              });
+            }
+            return next;
+          });
+        }
+
+        if (Array.isArray(data.customLists)) {
+          setCustomListsByUser((prev) => ({
+            ...prev,
+            [user.uid]: data.customLists.map(
+              (l: {
+                id: number;
+                name: string;
+                description: string;
+                itemIds: string[];
+              }) => ({
+                id: String(l.id),
+                name: l.name,
+                ownerName: user.displayName || 'Me',
+                description: l.description || '',
+                itemIds: Array.isArray(l.itemIds) ? l.itemIds : [],
+              })
+            ),
+          }));
+        }
+
+        // Initial Firestore profile sync using freshly loaded edges
+        const dna = computeTasteDNA(syncedGraph, user.uid);
+        void syncUserProfileToFirestore({
+          uid: user.uid,
+          email: user.email || `${user.uid}@plotline.local`,
+          displayName: user.displayName || 'Plotline Explorer',
+          bio: 'Signed in with Google. Your graph edges, lists, and Taste DNA sync across Cloud SQL and Firestore.',
+          moviesPct: dna.mediaPercentages[MediaType.MOVIE],
+          booksPct: dna.mediaPercentages[MediaType.BOOK],
+          podcastsPct: dna.mediaPercentages[MediaType.PODCAST],
+          totalInteractions: dna.totalInteractions,
+        }).catch((err) => {
+          console.warn('Firestore profile sync skipped:', err);
+        });
+      } catch (err) {
+        console.error('Failed to sync authenticated user data:', err);
+      }
+    };
+
+    void loadBackendMe();
+
+    // Real-time Firestore listener on user's graphEdges (strictly gated on auth ready + uid)
+    const edgesPath = `users/${user.uid}/graphEdges`;
+    const edgesQuery = query(
+      collection(db, 'users', user.uid, 'graphEdges'),
+      where('uid', '==', user.uid)
+    );
+
+    const unsubEdges = onSnapshot(
+      edgesQuery,
+      (snapshot) => {
+        if (cancelled || snapshot.empty) return;
+        setGraph((prev) => {
+          const next = prev.clone();
+          snapshot.forEach((docSnap) => {
+            const d = docSnap.data();
+            if (typeof d.itemId === 'string') {
+              const ts =
+                d.updatedAt && typeof d.updatedAt.toDate === 'function'
+                  ? d.updatedAt.toDate().toISOString()
+                  : typeof d.updatedAt === 'string'
+                  ? d.updatedAt
+                  : undefined;
+              next.setUserEdge(user.uid, d.itemId, {
+                status: (d.status as ItemStatus) || ItemStatus.NONE,
+                isLiked: Boolean(d.isLiked),
+                rating: typeof d.rating === 'number' ? d.rating : null,
+                review: typeof d.review === 'string' ? d.review : undefined,
+                updatedAt: ts,
+              });
+            }
+          });
+          return next;
+        });
+      },
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, edgesPath);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('Quota exceeded')) {
+            showToast('Firestore daily quota reached; changes continue saving to Cloud SQL.');
+          }
+        }
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsubEdges();
+    };
+  }, [authLoading, user, getFreshToken]);
+
+  const activeUser =
+    allProfiles.find((u) => u.userId === activeUserId) ?? allProfiles[0];
+  const userLists = customListsByUser[activeUserId] ?? [];
+
+  // Helper to persist edge mutation to Cloud SQL + Firestore when signed in
+  const persistAuthenticatedEdge = useCallback(
+    async (nextGraph: PlotlineGraph, itemId: string) => {
+      if (!user || activeUserId !== user.uid) return;
+      const edge = nextGraph.getUserEdge(user.uid, itemId);
+      if (!edge) return;
+
+      const token = await getFreshToken();
+      if (token) {
+        fetch(`/api/me/edges/${encodeURIComponent(itemId)}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            status: edge.status,
+            isLiked: edge.isLiked,
+            rating: edge.rating,
+            review: edge.review ?? null,
+          }),
+        }).catch((err) => console.error('Cloud SQL edge sync failed:', err));
+      }
+
+      const dna = computeTasteDNA(nextGraph, user.uid);
+      void syncUserEdgeToFirestore({
+        uid: user.uid,
+        itemId,
+        status: edge.status,
+        isLiked: edge.isLiked,
+        rating: edge.rating,
+        review: edge.review,
+      }).catch((err) => {
+        console.warn('Firestore edge sync skipped:', err);
+      });
+      void syncUserProfileToFirestore({
+        uid: user.uid,
+        email: user.email || `${user.uid}@plotline.local`,
+        displayName: user.displayName || 'Plotline Explorer',
+        bio: authProfile?.bio || '',
+        moviesPct: dna.mediaPercentages[MediaType.MOVIE],
+        booksPct: dna.mediaPercentages[MediaType.BOOK],
+        podcastsPct: dna.mediaPercentages[MediaType.PODCAST],
+        totalInteractions: dna.totalInteractions,
+      }).catch((err) => {
+        console.warn('Firestore profile sync skipped:', err);
+      });
+    },
+    [user, activeUserId, getFreshToken, authProfile]
+  );
+
+  // Graph Mutation Handlers
+  const handleToggleLike = (itemId: string) => {
+    const next = graph.clone();
+    const edge = next.toggleLike(activeUserId, itemId);
+    setGraph(next);
+    void persistAuthenticatedEdge(next, itemId);
+
+    const item = next.itemNodes.get(itemId);
+    if (item) {
+      showToast(
+        edge.isLiked
+          ? `Added "${item.title}" to liked graph seeds`
+          : `Removed "${item.title}" from liked seeds`
+      );
+    }
+  };
+
+  const handleUpdateStatus = (itemId: string, status: ItemStatus) => {
+    const next = graph.clone();
+    next.updateUserStatus(activeUserId, itemId, status);
+    setGraph(next);
+    void persistAuthenticatedEdge(next, itemId);
+
+    const item = next.itemNodes.get(itemId);
+    if (item) {
+      showToast(
+        status === ItemStatus.NONE
+          ? `Removed "${item.title}" from My Stuff`
+          : `Updated "${item.title}" -> ${status}`
+      );
+    }
+  };
+
+  const handleCycleStatus = (itemId: string) => {
+    const curr = graph.getUserEdge(activeUserId, itemId)?.status ?? ItemStatus.NONE;
+    const order: ItemStatus[] = [
+      ItemStatus.NONE,
+      ItemStatus.WANT_TO_CONSUME,
+      ItemStatus.IN_PROGRESS,
+      ItemStatus.COMPLETED,
+    ];
+    const nextStatus = order[(order.indexOf(curr) + 1) % order.length];
+    handleUpdateStatus(itemId, nextStatus);
+  };
+
+  const handleRate = (itemId: string, rating: number) => {
+    const next = graph.clone();
+    next.setRating(activeUserId, itemId, rating);
+    setGraph(next);
+    void persistAuthenticatedEdge(next, itemId);
+
+    const item = next.itemNodes.get(itemId);
+    if (item) {
+      showToast(`Rated "${item.title}" ${rating}★`);
+    }
+  };
+
+  // Watch Theater & Usage Tracking Handlers
+  const graphRef = React.useRef(graph);
+  graphRef.current = graph;
+
+  const handleWatchItem = useCallback((item: MediaItem) => {
+    setSelectedItem(null);
+    setWatchingItem(item);
+  }, []);
+
+  const handleRecordWatchProgress = useCallback(
+    (
+      itemId: string,
+      progressPct: number,
+      deltaSeconds: number,
+      markCompleted = false
+    ) => {
+      const prev = graphRef.current;
+      const prevEdge = prev.getUserEdge(activeUserId, itemId);
+      const prevStatus = prevEdge?.status ?? ItemStatus.NONE;
+      const next = prev.clone();
+      const updatedEdge = next.recordWatchUsage(
+        activeUserId,
+        itemId,
+        progressPct,
+        deltaSeconds,
+        markCompleted
+      );
+      graphRef.current = next;
+      setGraph(next);
+
+      if (prevStatus !== updatedEdge.status || markCompleted) {
+        void persistAuthenticatedEdge(next, itemId);
+      }
+      if (markCompleted) {
+        const item = next.itemNodes.get(itemId);
+        if (item) {
+          showToast(`Marked "${item.title}" as watched in your graph`);
+        }
+      }
+    },
+    [activeUserId, persistAuthenticatedEdge, showToast]
+  );
+
+  const handleRecordWatchLinkClick = useCallback(
+    (itemId: string) => {
+      handleRecordWatchProgress(itemId, 25, 15, false);
+      const item = graphRef.current.itemNodes.get(itemId);
+      if (item) {
+        showToast(`Opened watch link · Recorded usage for "${item.title}"`);
+      }
+    },
+    [handleRecordWatchProgress, showToast]
+  );
+
+  // Zero Dead End Navigation Helpers
+  const handleExploreFeature = (featureKey: string) => {
+    setPivotItemId(null);
+    setExploreQuery('');
+    setActiveFeatureKey(featureKey);
+    setExploreSubView('library');
+    setActiveTab('explore');
+  };
+
+  const handleFindSimilar = (itemId: string) => {
+    setActiveFeatureKey(null);
+    setExploreQuery('');
+    setPivotItemId(itemId);
+    setExploreSubView('library');
+    setActiveTab('explore');
+  };
+
+  const handleOpenSearch = (queryText: string) => {
+    setPivotItemId(null);
+    setActiveFeatureKey(null);
+    setExploreQuery(queryText);
+    setExploreSubView('library');
+    setActiveTab('explore');
+  };
+
+  const handleInspectInGraph = (itemId: string) => {
+    setGraphFocusItemId(itemId);
+    setActiveTab('graph-lab');
+  };
+
+  // Asks & Muse Handlers (persisting to Cloud SQL when authenticated)
+  const handleUpvoteSuggestion = async (askId: string, suggestionId: string) => {
+    let delta = 1;
+    setAsks((prev) =>
+      prev.map((ask) => {
+        if (ask.id !== askId) return ask;
+        return {
+          ...ask,
+          suggestions: ask.suggestions.map((sug) => {
+            if (sug.id !== suggestionId) return sug;
+            const nextUpvoted = !sug.upvotedByMe;
+            delta = nextUpvoted ? 1 : -1;
+            return {
+              ...sug,
+              upvotedByMe: nextUpvoted,
+              upvotes: sug.upvotes + delta,
+            };
+          }),
+        };
+      })
+    );
+
+    if (user) {
+      const numericId = Number(suggestionId);
+      const token = await getFreshToken();
+      if (token && Number.isInteger(numericId) && numericId > 0) {
+        fetch(`/api/asks/${encodeURIComponent(askId)}/suggestions/${numericId}/upvote`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ delta }),
+        }).catch((err) => console.error('Failed to persist upvote:', err));
+      }
+    }
+  };
+
+  const handleAskMuse = async (askId: string) => {
+    const targetAsk = asks.find((a) => a.id === askId);
+    if (!targetAsk) return;
+    const match = getMuseSuggestionForAsk(graph, targetAsk);
+    if (!match) {
+      showToast('Muse found no remaining unmentioned titles for this Ask.');
+      return;
+    }
+
+    setAsks((prev) =>
+      prev.map((ask) => {
+        if (ask.id !== askId) return ask;
+        return {
+          ...ask,
+          suggestions: [
+            {
+              id: `sug_muse_${Date.now()}`,
+              itemId: match.item.itemId,
+              suggestedBy: 'Muse',
+              isMuse: true,
+              museReason: match.reason,
+              upvotes: 1,
+              upvotedByMe: true,
+              commentText: 'Suggested by Muse',
+            },
+            ...ask.suggestions,
+          ],
+        };
+      })
+    );
+
+    if (user) {
+      const token = await getFreshToken();
+      if (token) {
+        fetch(`/api/asks/${encodeURIComponent(askId)}/suggestions`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            itemId: match.item.itemId,
+            isMuse: true,
+            museReason: match.reason,
+            commentText: 'Suggested by Muse',
+          }),
+        })
+          .then(() => fetchAsksFromBackend())
+          .catch((err) => console.error('Failed to persist Muse suggestion:', err));
+      }
+    }
+
+    showToast(`Muse suggested "${match.item.title}" via graph neighbor traversal`);
+  };
+
+  const handleAddSuggestion = async (askId: string, itemId: string, note: string) => {
+    setAsks((prev) =>
+      prev.map((ask) => {
+        if (ask.id !== askId) return ask;
+        if (ask.suggestions.some((s) => s.itemId === itemId)) {
+          showToast('That title is already suggested in this thread.');
+          return ask;
+        }
+        return {
+          ...ask,
+          suggestions: [
+            ...ask.suggestions,
+            {
+              id: `sug_${Date.now()}`,
+              itemId,
+              suggestedBy: activeUser.name,
+              isMuse: false,
+              upvotes: 1,
+              upvotedByMe: true,
+              commentText: note,
+            },
+          ],
+        };
+      })
+    );
+
+    if (user) {
+      const token = await getFreshToken();
+      if (token) {
+        fetch(`/api/asks/${encodeURIComponent(askId)}/suggestions`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            itemId,
+            isMuse: false,
+            commentText: note,
+          }),
+        })
+          .then(() => fetchAsksFromBackend())
+          .catch((err) => console.error('Failed to persist suggestion:', err));
+      }
+    }
+
+    showToast('Added your suggestion to the Ask thread');
+  };
+
+  const handleAddComment = async (askId: string, text: string) => {
+    setAsks((prev) =>
+      prev.map((ask) => {
+        if (ask.id !== askId) return ask;
+        return {
+          ...ask,
+          comments: [
+            ...ask.comments,
+            {
+              id: `c_${Date.now()}`,
+              authorName: activeUser.name,
+              authorInitials: activeUser.avatarInitials,
+              text,
+              timestamp: 'Just now',
+            },
+          ],
+        };
+      })
+    );
+
+    if (user) {
+      const token = await getFreshToken();
+      if (token) {
+        fetch(`/api/asks/${encodeURIComponent(askId)}/comments`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ text }),
+        }).catch((err) => console.error('Failed to persist comment:', err));
+      }
+    }
+  };
+
+  const handleCreateAsk = async (
+    question: string,
+    mediaFocus: MediaType | 'All',
+    moodTags: string[]
+  ) => {
+    const clientAskId = `ask_${Date.now()}`;
+    const newAsk: CommunityAsk = {
+      id: clientAskId,
+      authorName: activeUser.name,
+      authorHandle: activeUser.handle,
+      authorInitials: activeUser.avatarInitials,
+      question,
+      mediaFocus,
+      genreTags: [],
+      moodTags,
+      votes: 1,
+      views: 1,
+      cardGradient: 'from-[#FF5A5F] via-[#F97316] to-[#B45309]',
+      suggestions: [],
+      comments: [],
+    };
+    setAsks((prev) => [newAsk, ...prev]);
+
+    if (user) {
+      const token = await getFreshToken();
+      if (token) {
+        fetch('/api/asks', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            clientAskId,
+            question,
+            mediaFocus,
+            moodTags,
+          }),
+        }).catch((err) => console.error('Failed to persist ask:', err));
+      }
+    }
+
+    showToast('Posted new Ask to Community');
+  };
+
+  // Custom Lists Handlers (syncing to Cloud SQL & Firestore for signed-in users)
+  const handleCreateList = async (name: string, description: string) => {
+    let listId = `list_${Date.now()}`;
+
+    if (isViewingAuthUser && user) {
+      const token = await getFreshToken();
+      if (token) {
+        try {
+          const res = await fetch('/api/me/lists', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ name, description }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            if (data.list?.id) listId = String(data.list.id);
+          }
+        } catch (err) {
+          console.error('Failed to create list in Cloud SQL:', err);
+        }
+      }
+
+      void syncCustomListToFirestore({
+        uid: user.uid,
+        listId,
+        name,
+        description,
+        itemIds: [],
+      }).catch((err) => {
+        console.warn('Firestore custom list sync skipped:', err);
+      });
+    }
+
+    const newList: CustomList = {
+      id: listId,
+      name,
+      ownerName: activeUser.name,
+      description,
+      itemIds: [],
+    };
+    setCustomListsByUser((prev) => ({
+      ...prev,
+      [activeUserId]: [newList, ...(prev[activeUserId] ?? [])],
+    }));
+    showToast(`Created list "${name}"`);
+  };
+
+  const handleToggleItemInCustomList = async (listId: string, itemId: string) => {
+    const existingList = (customListsByUser[activeUserId] ?? []).find(
+      (list) => list.id === listId
+    );
+    const updatedList: CustomList | null = existingList
+      ? {
+          ...existingList,
+          itemIds: existingList.itemIds.includes(itemId)
+            ? existingList.itemIds.filter((id) => id !== itemId)
+            : [...existingList.itemIds, itemId],
+        }
+      : null;
+
+    if (!updatedList) return;
+
+    setCustomListsByUser((prev) => ({
+      ...prev,
+      [activeUserId]: (prev[activeUserId] ?? []).map((list) =>
+        list.id === listId ? updatedList : list
+      ),
+    }));
+
+    if (isViewingAuthUser && user) {
+      const numericId = Number(listId);
+      const token = await getFreshToken();
+      if (token && Number.isInteger(numericId) && numericId > 0) {
+        fetch(`/api/me/lists/${numericId}/toggle`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ itemId }),
+        }).catch((err) => console.error('Failed to update list in Cloud SQL:', err));
+      }
+
+      void syncCustomListToFirestore({
+        uid: user.uid,
+        listId: updatedList.id,
+        name: updatedList.name,
+        description: updatedList.description,
+        itemIds: updatedList.itemIds,
+      }).catch((err) => {
+        console.warn('Firestore custom list sync skipped:', err);
+      });
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    const signedIn = await signInWithGoogle();
+    if (signedIn) {
+      showToast(`Signed in as ${signedIn.displayName || signedIn.email}`);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOutUser();
+    setActiveUserId(DEMO_USERS[0].userId);
+    showToast('Signed out to demo mode');
+  };
+
+  const handleResetDemoData = () => {
+    localStorage.removeItem(STORAGE_KEY);
+    setGraph(new PlotlineGraph(CATALOG_ITEMS, INITIAL_USER_EDGES));
+    setActiveUserId(user ? user.uid : DEMO_USERS[0].userId);
+    setAsks(INITIAL_ASKS);
+    setCustomListsByUser(INITIAL_CUSTOM_LISTS);
+    showToast('Reset demo personas to clean state');
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col">
+      {/* ========================================================= */}
+      {/* DESKTOP TOP BAR (Strict 3-Zone Contract)                  */}
+      {/* ========================================================= */}
+      <header className="hidden md:block sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200">
+        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
+          {/* Zone 1: Brand Wordmark */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('for-you')}
+            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FF5A5F] rounded-lg"
+          >
+            <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#FF5A5F] to-[#F97316] text-white flex items-center justify-center shadow-xs">
+              <Network className="w-4 h-4" />
+            </span>
+            <span className="text-xl font-extrabold tracking-tight text-slate-900">
+              Plotline
+            </span>
+          </button>
+
+          {/* Zone 2: 5 concise single-line nav links */}
+          <nav className="flex items-center gap-7 text-sm font-semibold">
+            {NAV_ITEMS.map(({ id, label }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setActiveTab(id)}
+                  className={`py-2 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'border-[#FF5A5F] text-slate-900'
+                      : 'border-transparent text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Zone 3: Primary Account / Sign-in Control */}
+          <div className="flex items-center gap-2 shrink-0">
+            {user ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('graph-lab')}
+                  className="h-9 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-colors"
+                >
+                  <span className="w-5 h-5 rounded-full bg-[#FF5A5F] text-white text-[10px] font-bold flex items-center justify-center">
+                    {authProfile?.avatarInitials}
+                  </span>
+                  <span className="max-w-[120px] truncate">{authProfile?.name}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  aria-label="Sign out"
+                  className="h-9 px-2.5 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 text-xs font-semibold flex items-center gap-1 whitespace-nowrap transition-colors"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleGoogleSignIn}
+                className="h-9 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap transition-colors"
+              >
+                <LogIn className="w-3.5 h-3.5 text-[#FF5A5F]" />
+                <span>Sign in with Google</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* ========================================================= */}
+      {/* MOBILE COMPACT TOP BAR (<= 48px)                          */}
+      {/* ========================================================= */}
+      <header className="md:hidden sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200 px-4 h-12 flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => setActiveTab('for-you')}
+          className="flex items-center gap-2 whitespace-nowrap shrink-0"
+        >
+          <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-[#FF5A5F] to-[#F97316] text-white flex items-center justify-center">
+            <Network className="w-3.5 h-3.5" />
+          </span>
+          <span className="text-base font-extrabold tracking-tight text-slate-900">
+            Plotline
+          </span>
+        </button>
+
+        {user ? (
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="h-8 px-2.5 rounded-lg bg-slate-100 text-slate-800 text-xs font-semibold flex items-center gap-1.5"
+          >
+            <span className="max-w-[100px] truncate">{authProfile?.name}</span>
+            <LogOut className="w-3 h-3" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={handleGoogleSignIn}
+            className="h-8 px-3 rounded-lg bg-slate-900 text-white text-xs font-semibold flex items-center gap-1.5"
+          >
+            <LogIn className="w-3 h-3 text-[#FF5A5F]" />
+            <span>Sign in</span>
+          </button>
+        )}
+      </header>
+
+      {/* ========================================================= */}
+      {/* MAIN CONTENT VIEWPORT                                     */}
+      {/* ========================================================= */}
+      <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-7 pb-24 md:pb-12">
+        {activeTab === 'for-you' && (
+          <VideoBoxHomeView
+            graph={graph}
+            userId={activeUserId}
+            userName={activeUser.name}
+            onWatchItem={handleWatchItem}
+            onSelectItem={setSelectedItem}
+            onToggleLike={handleToggleLike}
+            onUpdateStatus={handleUpdateStatus}
+            onCycleStatus={handleCycleStatus}
+            onExploreFeature={handleExploreFeature}
+            onFindSimilar={handleFindSimilar}
+            onInspectInGraph={handleInspectInGraph}
+            onOpenSearch={handleOpenSearch}
+            onOpenLibraryCategory={(cat) => {
+              setLibraryCategory(cat);
+              setPivotItemId(null);
+              setActiveFeatureKey(null);
+              setExploreSubView('library');
+              setActiveTab('explore');
+            }}
+          />
+        )}
+
+        {activeTab === 'explore' && (
+          <div className="space-y-5">
+            {/* Explore Sub-View Switcher: Library Filter Matrix vs Visual Categories */}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-white rounded-2xl border border-slate-200 px-4 py-3">
+              <div>
+                <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
+                  Explore Plotline
+                </h1>
+                <p className="text-xs text-slate-500">
+                  Browse the multi-dimensional filter shelf or explore visual groups by genre, mood, and platform.
+                </p>
+              </div>
+              <div
+                role="tablist"
+                aria-label="Explore view mode"
+                className="inline-flex items-center p-1 rounded-xl bg-slate-100 border border-slate-200 self-start sm:self-auto"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={exploreSubView === 'library'}
+                  onClick={() => setExploreSubView('library')}
+                  className={`min-h-[36px] px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 ${
+                    exploreSubView === 'library'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Library</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={exploreSubView === 'categories'}
+                  onClick={() => setExploreSubView('categories')}
+                  className={`min-h-[36px] px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all whitespace-nowrap shrink-0 ${
+                    exploreSubView === 'categories'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5 text-[#FF5A5F]" />
+                  <span>Categories</span>
+                </button>
+              </div>
+            </div>
+
+            {exploreSubView === 'library' ? (
+              <LibraryView
+                graph={graph}
+                userId={activeUserId}
+                activeCategory={libraryCategory}
+                pivotItemId={pivotItemId}
+                activeFeatureKey={activeFeatureKey}
+                initialQuery={exploreQuery}
+                onSetCategory={setLibraryCategory}
+                onSetPivotItem={setPivotItemId}
+                onSetActiveFeature={setActiveFeatureKey}
+                onSetQuery={setExploreQuery}
+                onWatchItem={handleWatchItem}
+                onSelectItem={setSelectedItem}
+                onToggleLike={handleToggleLike}
+                onCycleStatus={handleCycleStatus}
+                onInspectInGraph={handleInspectInGraph}
+              />
+            ) : (
+              <CategoriesView
+                graph={graph}
+                userId={activeUserId}
+                onWatchItem={handleWatchItem}
+                onSelectItem={setSelectedItem}
+                onToggleLike={handleToggleLike}
+                onCycleStatus={handleCycleStatus}
+                onExploreFeature={handleExploreFeature}
+                onOpenLibraryCategory={(cat) => {
+                  setLibraryCategory(cat);
+                  setPivotItemId(null);
+                  setActiveFeatureKey(null);
+                  setExploreQuery('');
+                  setExploreSubView('library');
+                }}
+              />
+            )}
+          </div>
+        )}
+
+        {activeTab === 'asks' && (
+          <AsksView
+            graph={graph}
+            userId={activeUserId}
+            userName={activeUser.name}
+            userInitials={activeUser.avatarInitials}
+            asks={asks}
+            onUpvoteSuggestion={handleUpvoteSuggestion}
+            onAskMuse={handleAskMuse}
+            onAddSuggestion={handleAddSuggestion}
+            onAddComment={handleAddComment}
+            onCreateAsk={handleCreateAsk}
+            onSelectItem={setSelectedItem}
+            onUpdateStatus={handleUpdateStatus}
+            onRate={handleRate}
+          />
+        )}
+
+        {activeTab === 'my-stuff' && (
+          <MyStuffView
+            graph={graph}
+            userId={activeUserId}
+            userName={activeUser.name}
+            customLists={userLists}
+            onSelectItem={setSelectedItem}
+            onUpdateStatus={handleUpdateStatus}
+            onToggleLike={handleToggleLike}
+            onInspectInGraph={handleInspectInGraph}
+            onCreateList={handleCreateList}
+            onToggleItemInCustomList={handleToggleItemInCustomList}
+            onWatchItem={handleWatchItem}
+          />
+        )}
+
+        {activeTab === 'graph-lab' && (
+          <GraphLabView
+            graph={graph}
+            users={allProfiles}
+            activeUser={activeUser}
+            focusItemId={graphFocusItemId}
+            onSwitchUser={(uid) => {
+              setActiveUserId(uid);
+              const u = allProfiles.find((x) => x.userId === uid);
+              if (u) showToast(`Switched to ${u.name} (${u.personaLabel})`);
+            }}
+            onSetFocusItemId={setGraphFocusItemId}
+            onSelectItem={setSelectedItem}
+            onExploreFeature={handleExploreFeature}
+          />
+        )}
+      </main>
+
+      {/* Quiet Editorial Footer (Desktop) */}
+      <footer className="hidden md:block border-t border-slate-200 bg-white py-5">
+        <div className="max-w-7xl mx-auto px-6 flex items-center justify-between text-xs text-slate-500">
+          <span>
+            Plotline · Cross-Media Bipartite Graph Discovery ({CATALOG_ITEMS.length} Titles · Jaccard · Multi-Seed Walk · BFS)
+          </span>
+          <div className="flex items-center gap-4">
+            <select
+              aria-label="Switch persona"
+              value={activeUserId}
+              onChange={(e) => {
+                setActiveUserId(e.target.value);
+                const u = allProfiles.find((x) => x.userId === e.target.value);
+                if (u) showToast(`Switched profile to ${u.name}`);
+              }}
+              className="h-8 px-2.5 rounded-lg bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700"
+            >
+              {allProfiles.map((u) => (
+                <option key={u.userId} value={u.userId}>
+                  {u.name} · {u.personaLabel}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={handleResetDemoData}
+              className="inline-flex items-center gap-1.5 font-semibold text-slate-600 hover:text-[#FF5A5F] transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset Demo State</span>
+            </button>
+          </div>
+        </div>
+      </footer>
+
+      {/* ========================================================= */}
+      {/* MOBILE BOTTOM 5-TAB BAR (56px, thumb-zone ergonomics)     */}
+      {/* ========================================================= */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 h-14"
+      >
+        {NAV_ITEMS.map(({ id, label, Icon }) => {
+          const active = activeTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                active ? 'text-[#FF5A5F]' : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span className="text-[10px] font-semibold tracking-tight whitespace-nowrap">
+                {label}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Item Detail Modal */}
+      {selectedItem && (
+        <ItemDetailModal
+          item={selectedItem}
+          graph={graph}
+          userId={activeUserId}
+          onClose={() => setSelectedItem(null)}
+          onToggleLike={handleToggleLike}
+          onUpdateStatus={handleUpdateStatus}
+          onRate={handleRate}
+          onExploreFeature={handleExploreFeature}
+          onFindSimilar={handleFindSimilar}
+          onInspectInGraph={handleInspectInGraph}
+          onSelectItem={setSelectedItem}
+          onWatchItem={handleWatchItem}
+          onRecordWatchLinkClick={handleRecordWatchLinkClick}
+        />
+      )}
+
+      {/* Cinema Watch Theater Modal */}
+      {watchingItem && (
+        <WatchModal
+          item={watchingItem}
+          graph={graph}
+          userId={activeUserId}
+          onClose={() => setWatchingItem(null)}
+          onRecordWatchProgress={handleRecordWatchProgress}
+          onToggleLike={handleToggleLike}
+          onRate={handleRate}
+          onUpdateStatus={handleUpdateStatus}
+          onFindSimilar={(itemId) => {
+            setWatchingItem(null);
+            handleFindSimilar(itemId);
+          }}
+        />
+      )}
+
+      {/* Non-blocking Toast Feedback */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-18 md:bottom-6 right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold shadow-lg border border-slate-800"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
