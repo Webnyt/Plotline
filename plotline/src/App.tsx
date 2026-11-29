@@ -7,7 +7,6 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Home,
   Compass,
-  MessageCircleQuestion,
   Bookmark,
   Sparkles,
   LogIn,
@@ -44,7 +43,6 @@ import {
 import { VideoBoxHomeView } from './components/VideoBoxHomeView';
 import { LibraryView, LibraryCategoryTab } from './components/LibraryView';
 import { CategoriesView } from './components/CategoriesView';
-import { AsksView } from './components/AsksView';
 import { MyStuffView } from './components/MyStuffView';
 import { TasteView } from './components/TasteView';
 import { StarterPicksModal } from './components/StarterPicksModal';
@@ -55,7 +53,7 @@ import { TasteQuizModal, TasteAnswers } from './components/TasteQuizModal';
 import { ItemDetailModal } from './components/ItemDetailModal';
 import { WatchModal } from './components/WatchModal';
 
-type NavTab = 'for-you' | 'explore' | 'asks' | 'my-stuff' | 'taste';
+type NavTab = 'for-you' | 'explore' | 'my-stuff' | 'taste';
 
 const STORAGE_KEY = 'plotline_graph_state_v1';
 
@@ -116,7 +114,6 @@ function loadInitialState(): {
 const NAV_ITEMS: { id: NavTab; label: string; Icon: React.FC<{ className?: string }> }[] = [
   { id: 'for-you', label: 'Home', Icon: Home },
   { id: 'explore', label: 'Explore', Icon: Compass },
-  { id: 'asks', label: 'Asks', Icon: MessageCircleQuestion },
   { id: 'my-stuff', label: 'My Stuff', Icon: Bookmark },
   { id: 'taste', label: 'My Taste', Icon: Sparkles },
 ];
@@ -283,8 +280,8 @@ export default function App() {
   }, [user, getFreshToken]);
 
   useEffect(() => {
-    void fetchAsksFromBackend();
-  }, [fetchAsksFromBackend]);
+    // Asks were removed from the app; nothing to load on start.
+  }, []);
 
   // Load authenticated user's Cloud SQL state & attach Firestore real-time listeners
   useEffect(() => {
@@ -1345,23 +1342,6 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'asks' && (
-          <AsksView
-            graph={graph}
-            userId={activeUserId}
-            userName={activeUser.name}
-            userInitials={activeUser.avatarInitials}
-            asks={asks}
-            onUpvoteSuggestion={handleUpvoteSuggestion}
-            onAskMuse={handleAskMuse}
-            onAddSuggestion={handleAddSuggestion}
-            onAddComment={handleAddComment}
-            onCreateAsk={handleCreateAsk}
-            onSelectItem={setSelectedItem}
-            onUpdateStatus={handleUpdateStatus}
-            onRate={handleRate}
-          />
-        )}
 
         {activeTab === 'my-stuff' && (
           <MyStuffView
