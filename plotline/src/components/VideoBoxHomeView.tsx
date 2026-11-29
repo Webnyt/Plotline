@@ -101,8 +101,11 @@ export const VideoBoxHomeView: React.FC<VideoBoxHomeViewProps> = ({
 
   const channelItems = useMemo(() => allVideos.filter(channelFilter), [allVideos, channelFilter]);
 
+  // Slide in from the right when moving to a tab on the right, and vice versa.
+  const [slideDir, setSlideDir] = useState<'right' | 'left'>('right');
   const switchChannel = (ch: TopChannel) => {
     if (ch === channel) return;
+    setSlideDir(TOP_CHANNELS.indexOf(ch) > TOP_CHANNELS.indexOf(channel) ? 'right' : 'left');
     setChannel(ch);
     setHeroIdx(0);
     setQuickStrip('ALL');
@@ -266,7 +269,11 @@ export const VideoBoxHomeView: React.FC<VideoBoxHomeViewProps> = ({
         </div>
       </div>
 
-      <div key={channel} className="plotline-channel-in space-y-6">
+      <div className="overflow-x-clip">
+      <div
+        key={channel}
+        className={`space-y-6 ${slideDir === 'right' ? 'plotline-slide-from-right' : 'plotline-slide-from-left'}`}
+      >
       {/* Featured Hero Cinema Carousel (Screenshot 1 Hero) */}
       {channelItems.length === 0 && (
         <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
@@ -714,6 +721,7 @@ export const VideoBoxHomeView: React.FC<VideoBoxHomeViewProps> = ({
       )}
 
 
+      </div>
       </div>
     </div>
   );
