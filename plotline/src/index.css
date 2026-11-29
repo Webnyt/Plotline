@@ -55,3 +55,12 @@
   .plotline-splash-pop { animation: plotline-pop 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
   .plotline-splash-bar { animation: plotline-bar 1.1s ease-in-out infinite; }
 }
+
+/* Category switch on Home */
+@keyframes plotline-channel-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .plotline-channel-in { animation: plotline-channel-in 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+}

@@ -18,6 +18,7 @@ import { getSimilarItems, isMovie } from '../core/recommender';
 import { MediaPoster } from './MediaPoster';
 import { FormatLabel, getPlatformBadgeStyle } from './FormatMeta';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 interface ItemDetailModalProps {
   item: MediaItem;
@@ -57,6 +58,7 @@ export const ItemDetailModal: React.FC<ItemDetailModalProps> = ({
   onRecordWatchLinkClick,
 }) => {
   useEscapeKey(onClose);
+  useBodyScrollLock();
   const edge: UserEdge | undefined = graph.getUserEdge(userId, item.itemId);
   // "Because you watched": walk this title's SIMILAR_TO edges; fall back to
   // shared-trait matches for titles with few strong neighbours.

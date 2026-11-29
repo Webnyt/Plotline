@@ -17,6 +17,7 @@ import { MediaPoster } from './MediaPoster';
 import { FormatLabel } from './FormatMeta';
 import { TasteDnaRadarCard } from './TasteDnaRadarCard';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 interface MyStuffViewProps {
   graph: PlotlineGraph;
@@ -77,6 +78,7 @@ export const MyStuffView: React.FC<MyStuffViewProps> = ({
   );
   const [showNewListModal, setShowNewListModal] = useState(false);
   useEscapeKey(() => setShowNewListModal(false), showNewListModal);
+  useBodyScrollLock(showNewListModal);
   const [newListName, setNewListName] = useState('');
   const [newListDesc, setNewListDesc] = useState('');
   const [addToListItemId, setAddToListItemId] = useState('mov_severance');

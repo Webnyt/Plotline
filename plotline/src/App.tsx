@@ -1222,8 +1222,10 @@ export default function App() {
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-7 pb-24 md:pb-12">
         {activeTab === 'for-you' && (
           <VideoBoxHomeView
-            afterHero={
+            afterHero={({ channel, filter }) => (
               <HomeDiscovery
+                channel={channel}
+                channelFilter={filter}
                 graph={graph}
                 userId={activeUserId}
                 serverTrending={serverTrending}
@@ -1233,7 +1235,7 @@ export default function App() {
                 onExploreFeature={handleExploreFeature}
                 onOpenStarterPicks={openStarterPicks}
               />
-            }
+            )}
             graph={graph}
             userId={activeUserId}
             userName={activeUser.name}

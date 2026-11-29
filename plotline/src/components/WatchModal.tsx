@@ -15,6 +15,7 @@ import {
 import { MediaItem, ItemStatus, RecommendationCard, FINISHED_PCT, WATCHED_MOST_PCT } from '../core/schema';
 import { PlotlineGraph } from '../core/graph';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { UpNextRow } from './UpNextRow';
 
 interface WatchModalProps {
@@ -87,6 +88,8 @@ export const WatchModal: React.FC<WatchModalProps> = ({
   onRecordWatchProgressRef.current = onRecordWatchProgress;
 
   useEscapeKey(onClose);
+
+  useBodyScrollLock();
 
   // Record initial watch session when theater opens or item changes
   useEffect(() => {

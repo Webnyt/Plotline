@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Play, X, Sparkles, Check } from 'lucide-react';
 import { MediaItem, RecommendationCard } from '../core/schema';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { MediaPoster } from './MediaPoster';
 
 interface StarterPicksModalProps {
@@ -28,6 +29,7 @@ export const StarterPicksModal: React.FC<StarterPicksModalProps> = ({
 }) => {
   const [skipped, setSkipped] = useState<Set<string>>(new Set());
   useEscapeKey(onDone);
+  useBodyScrollLock();
 
   const remaining = picks.filter((p) => !skipped.has(p.item.itemId));
   const firstName = userName.split(/\s+/)[0] || 'there';
@@ -46,7 +48,7 @@ export const StarterPicksModal: React.FC<StarterPicksModalProps> = ({
       aria-modal="true"
       aria-labelledby="starter-picks-title"
     >
-      <div className="w-full max-w-4xl max-h-[94vh] overflow-y-auto bg-white sm:rounded-3xl rounded-t-3xl shadow-2xl">
+      <div className="w-full max-w-4xl max-h-[94dvh] overflow-y-auto overscroll-contain bg-white sm:rounded-3xl rounded-t-3xl shadow-2xl">
         <div className="sticky top-0 z-10 bg-white/95 backdrop-blur border-b border-slate-100 px-5 sm:px-7 py-4 flex items-start justify-between gap-4">
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-[#FF5A5F] flex items-center gap-1.5">

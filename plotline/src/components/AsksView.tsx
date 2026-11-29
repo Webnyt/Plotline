@@ -20,6 +20,7 @@ import { getMuseSuggestionForAsk } from '../core/recommender';
 import { MediaPoster } from './MediaPoster';
 import { FormatLabel } from './FormatMeta';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 
 interface AsksViewProps {
   graph: PlotlineGraph;
@@ -73,6 +74,7 @@ export const AsksView: React.FC<AsksViewProps> = ({
   // Create Ask modal state
   const [showCreateModal, setShowCreateModal] = useState(false);
   useEscapeKey(() => setShowCreateModal(false), showCreateModal);
+  useBodyScrollLock(showCreateModal);
   const [newQuestion, setNewQuestion] = useState('');
   const [newFocus, setNewFocus] = useState<MediaType | 'All'>('All');
   const [newMoods, setNewMoods] = useState<string[]>(['Mind-Bending']);

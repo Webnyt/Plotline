@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, ArrowLeft, ArrowRight, Check } from 'lucide-react';
 import { MediaItem } from '../core/schema';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { MediaPoster } from './MediaPoster';
 
 export interface TasteAnswers {
@@ -38,7 +39,13 @@ export const TasteQuizModal: React.FC<TasteQuizModalProps> = ({
   const [moods, setMoods] = useState<string[]>([]);
   const [loved, setLoved] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  // Each question starts at the top of its list.
+  useEffect(() => {
+    bodyRef.current?.scrollTo({ top: 0 });
+  }, [step]);
   useEscapeKey(onClose);
+  useBodyScrollLock();
 
   const toggle = (list: string[], set: (v: string[]) => void, value: string) => {
     setError(null);
@@ -74,12 +81,12 @@ export const TasteQuizModal: React.FC<TasteQuizModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/70 backdrop-blur-sm p-0 sm:p-5"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/70 backdrop-blur-sm p-0 sm:p-5 overscroll-contain"
       role="dialog"
       aria-modal="true"
       aria-labelledby="taste-quiz-title"
     >
-      <div className="w-full max-w-2xl max-h-[94vh] flex flex-col bg-white sm:rounded-3xl rounded-t-3xl shadow-2xl overflow-hidden">
+      <div className="w-full max-w-2xl max-h-[94dvh] flex flex-col bg-white sm:rounded-3xl rounded-t-3xl shadow-2xl overflow-hidden">
         <div className="px-5 sm:px-7 pt-5 pb-4 border-b border-slate-100">
           <div className="flex items-center justify-between gap-3">
             <p className="text-xs font-bold uppercase tracking-wider text-[#FF5A5F]">
@@ -108,7 +115,7 @@ export const TasteQuizModal: React.FC<TasteQuizModalProps> = ({
           <p className="text-sm text-slate-500">{titles[step].hint}</p>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-5">
+        <div ref={bodyRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-7 py-5">
           {step === 0 && (
             <div className="flex flex-wrap gap-2">
               {genreOptions.map((g) => (

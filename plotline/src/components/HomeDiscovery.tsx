@@ -15,6 +15,9 @@ interface HomeDiscoveryProps {
   onSelect: (item: MediaItem) => void;
   onExploreFeature: (featureKey: string) => void;
   onOpenStarterPicks: () => void;
+  /** Active Home category ("Home", "African", ...) and its filter. */
+  channel?: string;
+  channelFilter?: (item: MediaItem) => boolean;
 }
 
 /**
@@ -30,12 +33,23 @@ export const HomeDiscovery: React.FC<HomeDiscoveryProps> = ({
   onSelect,
   onExploreFeature,
   onOpenStarterPicks,
+  channel = 'Home',
+  channelFilter,
 }) => {
+  const isHome = channel === 'Home';
+  // On Home we show movies; in a category we show that category's titles.
+  const inScope = useMemo(
+    () => (item: MediaItem) => (isHome || !channelFilter ? isMovie(item) : channelFilter(item)),
+    [isHome, channelFilter]
+  );
   const hasTaste = useMemo(() => graph.getTasteSignals(userId).length > 0, [graph, userId]);
 
   const recommended = useMemo(
-    () => getGraphRecommendations(graph, userId, { topK: 10, moviesOnly: true }),
-    [graph, userId]
+    () =>
+      isHome
+        ? getGraphRecommendations(graph, userId, { topK: 10, moviesOnly: true })
+        : getGraphRecommendations(graph, userId, { topK: 200 }).filter((c) => inScope(c.item)).slice(0, 10),
+    [graph, userId, isHome, inScope]
   );
 
   // Trending = server counts (everyone) + local demo activity, most watched first.
@@ -46,7 +60,7 @@ export const HomeDiscovery: React.FC<HomeDiscoveryProps> = ({
     }
     const watched: RecommendationCard[] = Array.from(counts.entries())
       .map(([id, n]) => ({ item: graph.itemNodes.get(id), n }))
-      .filter((x): x is { item: MediaItem; n: number } => Boolean(x.item) && isMovie(x.item!))
+      .filter((x): x is { item: MediaItem; n: number } => Boolean(x.item) && inScope(x.item!))
       .sort((a, b) => b.n - a.n || (b.item.popularityScore ?? 0) - (a.item.popularityScore ?? 0))
       .map(({ item, n }) => ({
         item,
@@ -59,30 +73,30 @@ export const HomeDiscovery: React.FC<HomeDiscoveryProps> = ({
     // Not enough activity yet: top up with the most popular movies.
     const seen = new Set(watched.map((c) => c.item.itemId));
     const popular = Array.from(graph.itemNodes.values())
-      .filter((i) => isMovie(i) && !seen.has(i.itemId))
+      .filter((i) => inScope(i) && !seen.has(i.itemId))
       .sort((a, b) => (b.popularityScore ?? 0) - (a.popularityScore ?? 0))
       .slice(0, 10 - watched.length)
       .map((item) => ({ item, matchScore: 0, reasonText: 'Popular right now', sharedTags: [], seedSources: [] }));
     return { cards: [...watched, ...popular], live: watched.length > 0 };
-  }, [graph, serverTrending]);
+  }, [graph, serverTrending, inScope]);
 
   // Genre nodes with how many movies hang off each one.
   const genres = useMemo(() => {
     const counts = new Map<string, number>();
     for (const item of graph.itemNodes.values()) {
-      if (!isMovie(item)) continue;
+      if (!inScope(item)) continue;
       for (const g of item.genres) counts.set(g, (counts.get(g) ?? 0) + 1);
     }
     return Array.from(counts.entries())
-      .filter(([, n]) => n >= 2)
+      .filter(([, n]) => n >= (isHome ? 2 : 1))
       .sort((a, b) => b[1] - a[1]);
-  }, [graph]);
+  }, [graph, inScope, isHome]);
 
   return (
     <div className="space-y-5 mb-6">
-      {hasTaste && recommended.length > 0 ? (
+      {hasTaste && recommended.length === 0 ? null : hasTaste ? (
         <BigRecommendationRow
-          title="Recommended For You"
+          title={isHome ? 'Recommended For You' : `Recommended For You in ${channel}`}
           subtitle="Picked from the actors, directors and kinds of movies you watch and like"
           cards={recommended}
           onWatch={onWatch}
@@ -108,7 +122,7 @@ export const HomeDiscovery: React.FC<HomeDiscoveryProps> = ({
       )}
 
       <UpNextRow
-        title="Trending this week"
+        title={isHome ? 'Trending this week' : `Trending in ${channel}`}
         subtitle={trending.live ? 'The movies people watched most in the last 7 days' : 'Popular right now'}
         cards={trending.cards}
         onWatch={onWatch}
@@ -116,6 +130,7 @@ export const HomeDiscovery: React.FC<HomeDiscoveryProps> = ({
         badge={(c, i) => `#${i + 1} · ${c.reasonText}`}
       />
 
+      {genres.length > 0 && (
       <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5" aria-label="Browse by genre">
         <h2 className="text-base sm:text-lg font-extrabold text-slate-900 mb-3">Browse by genre</h2>
         <div className="flex flex-wrap gap-2">
@@ -131,6 +146,7 @@ export const HomeDiscovery: React.FC<HomeDiscoveryProps> = ({
           ))}
         </div>
       </section>
+      )}
     </div>
   );
 };
